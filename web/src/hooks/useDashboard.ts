@@ -50,6 +50,7 @@ export function useDashboard(authToken: string | null, onUnauthorized?: () => vo
 
       ws.onopen = () => setWsConnected(true);
       ws.onmessage = (evt) => {
+        if (document.hidden) return;
         try {
           const msg = JSON.parse(evt.data) as WsMessage;
           setSnapshot((prev) => {
@@ -110,8 +111,16 @@ export function useDashboard(authToken: string | null, onUnauthorized?: () => vo
 
     connect();
 
+    const onVisibility = () => {
+      if (!document.hidden && !closed) {
+        void reload();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
     return () => {
       closed = true;
+      document.removeEventListener('visibilitychange', onVisibility);
       if (reconnectTimer.current) clearTimeout(reconnectTimer.current);
       ws?.close();
     };

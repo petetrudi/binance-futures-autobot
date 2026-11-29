@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import {
   FlaskConical,
   LayoutDashboard,
@@ -9,16 +9,33 @@ import {
   X,
 } from 'lucide-react';
 import type { AuthVerifyResponse, CandleChartResponse, Timeframe } from '@bot/shared';
-import { BacktestTab } from './components/BacktestTab.js';
-import { NewsTab } from './components/NewsTab.js';
-import { OverviewTab } from './components/OverviewTab.js';
 import { PinLockScreen } from './components/PinLockScreen.js';
-import { RealtimeChartTab } from './components/RealtimeChartTab.js';
-import { ScannerTab } from './components/ScannerTab.js';
-import { SettingsAndHistoryTab } from './components/SettingsAndHistoryTab.js';
 import { TopBar } from './components/TopBar.js';
 import { useDashboard } from './hooks/useDashboard.js';
 import { api, setAuthToken, setUnauthorizedHandler } from './lib/api.js';
+
+const loadOverviewTab = () =>
+  import('./components/OverviewTab.js').then((m) => ({ default: m.OverviewTab }));
+const OverviewTab = lazy(loadOverviewTab);
+const ScannerTab = lazy(() =>
+  import('./components/ScannerTab.js').then((m) => ({ default: m.ScannerTab })),
+);
+const NewsTab = lazy(() =>
+  import('./components/NewsTab.js').then((m) => ({ default: m.NewsTab })),
+);
+const BacktestTab = lazy(() =>
+  import('./components/BacktestTab.js').then((m) => ({ default: m.BacktestTab })),
+);
+const SettingsAndHistoryTab = lazy(() =>
+  import('./components/SettingsAndHistoryTab.js').then((m) => ({
+    default: m.SettingsAndHistoryTab,
+  })),
+);
+const RealtimeChartTab = lazy(() =>
+  import('./components/RealtimeChartTab.js').then((m) => ({
+    default: m.RealtimeChartTab,
+  })),
+);
 
 type BaseTabId = 'overview' | 'scanner' | 'news' | 'backtest' | 'settings';
 type TabId = BaseTabId | 'chart';
@@ -127,8 +144,18 @@ export function App() {
     };
   }, [activeChartSymbol, authToken, interval]);
 
+  const handlePreloadDashboard = useCallback(() => {
+    void loadOverviewTab();
+  }, []);
+
   if (!authToken) {
-    return <PinLockScreen pinLength={6} onUnlocked={handleUnlocked} />;
+    return (
+      <PinLockScreen
+        pinLength={6}
+        onUnlocked={handleUnlocked}
+        onFirstInput={handlePreloadDashboard}
+      />
+    );
   }
 
   if (loading || !snapshot) {
@@ -216,67 +243,75 @@ export function App() {
           </div>
         )}
 
-        {tab === 'overview' && (
-          <OverviewTab
-            snapshot={snapshot}
-            busyAction={busyAction}
-            onScanNow={scanNow}
-            onClosePosition={closePosition}
-            onOpenChart={openRealtimeChart}
-          />
-        )}
+        <Suspense
+          fallback={
+            <div className="flex min-h-[260px] items-center justify-center rounded-xl border border-slate-800/80 bg-[#0E1420] text-xs text-slate-400">
+              Memuat modul terminal...
+            </div>
+          }
+        >
+          {tab === 'overview' && (
+            <OverviewTab
+              snapshot={snapshot}
+              busyAction={busyAction}
+              onScanNow={scanNow}
+              onClosePosition={closePosition}
+              onOpenChart={openRealtimeChart}
+            />
+          )}
 
-        {tab === 'chart' && activeChartSymbol && (
-          <RealtimeChartTab
-            symbol={activeChartSymbol}
-            snapshot={snapshot}
-            interval={interval}
-            chartData={chartData}
-            loading={chartLoading}
-            busyAction={busyAction}
-            onSelectSymbol={openRealtimeChart}
-            onIntervalChange={setIntervalState}
-            onClosePosition={closePosition}
-            onCloseTab={closeRealtimeChart}
-          />
-        )}
+          {tab === 'chart' && activeChartSymbol && (
+            <RealtimeChartTab
+              symbol={activeChartSymbol}
+              snapshot={snapshot}
+              interval={interval}
+              chartData={chartData}
+              loading={chartLoading}
+              busyAction={busyAction}
+              onSelectSymbol={openRealtimeChart}
+              onIntervalChange={setIntervalState}
+              onClosePosition={closePosition}
+              onCloseTab={closeRealtimeChart}
+            />
+          )}
 
-        {tab === 'scanner' && (
-          <ScannerTab
-            snapshot={snapshot}
-            busyAction={busyAction}
-            onScanNow={scanNow}
-            onInspectChart={openRealtimeChart}
-          />
-        )}
+          {tab === 'scanner' && (
+            <ScannerTab
+              snapshot={snapshot}
+              busyAction={busyAction}
+              onScanNow={scanNow}
+              onInspectChart={openRealtimeChart}
+            />
+          )}
 
-        {tab === 'news' && (
-          <NewsTab
-            snapshot={snapshot}
-            busyAction={busyAction}
-            onRefreshNews={refreshNews}
-          />
-        )}
+          {tab === 'news' && (
+            <NewsTab
+              snapshot={snapshot}
+              busyAction={busyAction}
+              onRefreshNews={refreshNews}
+            />
+          )}
 
-        {tab === 'backtest' && (
-          <BacktestTab
-            defaultSymbol={
-              activeChartSymbol ?? snapshot.scanner[0]?.symbol ?? 'BTCUSDT'
-            }
-          />
-        )}
+          {tab === 'backtest' && (
+            <BacktestTab
+              defaultSymbol={
+                activeChartSymbol ?? snapshot.scanner[0]?.symbol ?? 'BTCUSDT'
+              }
+            />
+          )}
 
-        {tab === 'settings' && (
-          <SettingsAndHistoryTab
-            snapshot={snapshot}
-            busyAction={busyAction}
-            isDefaultPin={isDefaultPin}
-            onSaveSettings={saveSettings}
-            onResetPaper={resetPaper}
-            onOpenChart={openRealtimeChart}
-            onPinChanged={handleUnlocked}
-          />
-        )}
+          {tab === 'settings' && (
+            <SettingsAndHistoryTab
+              snapshot={snapshot}
+              busyAction={busyAction}
+              isDefaultPin={isDefaultPin}
+              onSaveSettings={saveSettings}
+              onResetPaper={resetPaper}
+              onOpenChart={openRealtimeChart}
+              onPinChanged={handleUnlocked}
+            />
+          )}
+        </Suspense>
       </main>
     </div>
   );

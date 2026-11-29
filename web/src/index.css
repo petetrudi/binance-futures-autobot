@@ -62,15 +62,33 @@
   background: #334155;
 }
 
+/* Defer layout/paint for below-the-fold list cards & isolate complex dashboard grids */
+.deferred-list-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 9.5rem;
+}
+
+.deferred-compact-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 6.5rem;
+}
+
+@supports not (content-visibility: auto) {
+  .deferred-list-card,
+  .deferred-compact-card {
+    contain: layout style paint;
+  }
+}
+
 /* ===================================================================== */
 /* Glassmorphic PIN Lock Vault & Compositor-Friendly Motion Choreography */
 /* ===================================================================== */
 
 .pin-vault-backdrop {
   background:
-    radial-gradient(circle at 18% 22%, rgba(6, 182, 212, 0.22), transparent 44%),
-    radial-gradient(circle at 82% 18%, rgba(99, 102, 241, 0.2), transparent 46%),
-    radial-gradient(circle at 52% 84%, rgba(16, 185, 129, 0.16), transparent 48%),
+    radial-gradient(62% 48% at 18% 20%, rgba(6, 182, 212, 0.24) 0%, rgba(6, 182, 212, 0.06) 45%, transparent 72%),
+    radial-gradient(64% 52% at 84% 18%, rgba(99, 102, 241, 0.22) 0%, rgba(99, 102, 241, 0.05) 46%, transparent 74%),
+    radial-gradient(58% 46% at 52% 86%, rgba(16, 185, 129, 0.18) 0%, rgba(16, 185, 129, 0.04) 44%, transparent 70%),
     #04070e;
 }
 
@@ -81,40 +99,56 @@
 }
 
 .pin-glass-card {
+  contain: layout style paint;
   background: linear-gradient(
     152deg,
-    rgba(255, 255, 255, 0.1) 0%,
-    rgba(15, 23, 42, 0.52) 48%,
-    rgba(6, 182, 212, 0.08) 100%
+    rgba(255, 255, 255, 0.105) 0%,
+    rgba(15, 23, 42, 0.58) 48%,
+    rgba(6, 182, 212, 0.085) 100%
   );
-  -webkit-backdrop-filter: blur(28px) saturate(175%);
-  backdrop-filter: blur(28px) saturate(175%);
+  -webkit-backdrop-filter: blur(20px) saturate(145%);
+  backdrop-filter: blur(20px) saturate(145%);
   border: 1px solid rgba(255, 255, 255, 0.16);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.28),
     inset 0 -1px 0 rgba(255, 255, 255, 0.05),
-    0 28px 80px rgba(0, 0, 0, 0.68),
-    0 0 42px rgba(6, 182, 212, 0.08);
+    0 24px 64px rgba(0, 0, 0, 0.62),
+    0 0 36px rgba(6, 182, 212, 0.08);
 }
 
+/* Lighter single-pass blur on mobile GPUs to preserve 60fps tactile response */
+@media (max-width: 768px), (pointer: coarse) {
+  .pin-glass-card {
+    -webkit-backdrop-filter: blur(12px) saturate(125%);
+    backdrop-filter: blur(12px) saturate(125%);
+    background: linear-gradient(
+      152deg,
+      rgba(255, 255, 255, 0.1) 0%,
+      rgba(13, 20, 36, 0.72) 50%,
+      rgba(6, 182, 212, 0.09) 100%
+    );
+  }
+}
+
+/* No nested backdrop-filter inside keys: avoids 12x redundant mobile GPU readbacks */
 .pin-glass-key {
   position: relative;
   overflow: hidden;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
   background: linear-gradient(
     165deg,
-    rgba(255, 255, 255, 0.11) 0%,
+    rgba(255, 255, 255, 0.12) 0%,
     rgba(255, 255, 255, 0.035) 100%
   );
-  -webkit-backdrop-filter: blur(14px);
-  backdrop-filter: blur(14px);
   border: 1px solid rgba(255, 255, 255, 0.14);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.24),
-    0 8px 20px rgba(0, 0, 0, 0.32);
+    0 6px 14px rgba(0, 0, 0, 0.28);
   transition:
-    background-color 180ms ease,
-    border-color 180ms ease,
-    box-shadow 180ms ease;
+    background-color 150ms ease,
+    border-color 150ms ease,
+    box-shadow 150ms ease;
 }
 
 .pin-glass-key:hover:not(:disabled) {
@@ -126,8 +160,8 @@
   border-color: rgba(34, 211, 238, 0.42);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.34),
-    0 0 22px rgba(34, 211, 238, 0.18),
-    0 10px 24px rgba(0, 0, 0, 0.36);
+    0 0 18px rgba(34, 211, 238, 0.18),
+    0 8px 18px rgba(0, 0, 0, 0.32);
 }
 
 .pin-glass-key:focus-visible {
@@ -144,7 +178,7 @@
   );
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.5),
-    0 0 28px rgba(34, 211, 238, 0.4);
+    0 0 22px rgba(34, 211, 238, 0.38);
 }
 
 .pin-slot-glass {
@@ -195,20 +229,12 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .pin-orb-drift-a {
-    animation: pinOrbDriftA 14s ease-in-out infinite alternate;
-  }
-
-  .pin-orb-drift-b {
-    animation: pinOrbDriftB 17s ease-in-out infinite alternate;
-  }
-
   .pin-glass-key {
     transition:
       transform 460ms cubic-bezier(0.34, 1.56, 0.64, 1),
-      background-color 180ms ease,
-      border-color 180ms ease,
-      box-shadow 180ms ease;
+      background-color 150ms ease,
+      border-color 150ms ease,
+      box-shadow 150ms ease;
     transition-timing-function: var(--pin-spring), ease, ease, ease;
   }
 
@@ -256,24 +282,6 @@
 
   .pin-unlock-halo {
     animation: pinUnlockHalo 680ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
-  }
-}
-
-@keyframes pinOrbDriftA {
-  0% {
-    transform: translate3d(-24px, -18px, 0) scale(1);
-  }
-  100% {
-    transform: translate3d(28px, 24px, 0) scale(1.1);
-  }
-}
-
-@keyframes pinOrbDriftB {
-  0% {
-    transform: translate3d(24px, 16px, 0) scale(1.06);
-  }
-  100% {
-    transform: translate3d(-22px, -26px, 0) scale(0.95);
   }
 }
 

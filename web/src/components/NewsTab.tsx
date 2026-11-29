@@ -92,10 +92,10 @@ export function NewsTab({ snapshot, busyAction, onRefreshNews }: NewsTabProps) {
       </div>
 
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-        {filteredNews.map((item) => (
+        {filteredNews.map((item, idx) => (
           <article
             key={item.id}
-            className={`rounded-xl border p-4 transition ${
+            className={`${idx >= 4 ? 'deferred-list-card ' : ''}rounded-xl border p-4 transition ${
               item.isBlackSwan
                 ? 'border-rose-500/60 bg-rose-950/30'
                 : 'border-slate-800/90 bg-[#0E1420] hover:border-slate-700'

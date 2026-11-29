@@ -11,6 +11,7 @@ import { createApiRouter } from './api/routes.js';
 import { PinAuthService } from './auth/pinAuth.js';
 import { BotDatabase } from './db/database.js';
 import { BotOrchestrator } from './engine/botOrchestrator.js';
+import { createGzipMiddleware } from './http/compression.js';
 import { BinanceFuturesClient } from './market/binanceClient.js';
 import { MarketStream } from './market/marketStream.js';
 import { TelegramNotifier } from './notifications/telegramNotifier.js';
@@ -70,18 +71,31 @@ const orchestrator = new BotOrchestrator(
 
 const app = express();
 app.use(cors());
+app.use(createGzipMiddleware());
 app.use(express.json({ limit: '1mb' }));
 app.use('/api', createApiRouter(orchestrator, db, pinAuth));
 
 // Serve built web frontend in production if present
 const webDistDir = path.join(rootDir, 'web', 'dist');
 if (fs.existsSync(webDistDir)) {
-  app.use(express.static(webDistDir));
+  app.use(
+    express.static(webDistDir, {
+      etag: true,
+      setHeaders: (res, filePath) => {
+        if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        } else {
+          res.setHeader('Cache-Control', 'no-cache');
+        }
+      },
+    }),
+  );
   app.use((req, res, next) => {
     if (req.method !== 'GET' || req.path.startsWith('/api') || req.path.startsWith('/ws')) {
       next();
       return;
     }
+    res.setHeader('Cache-Control', 'no-cache');
     res.sendFile(path.join(webDistDir, 'index.html'));
   });
 }

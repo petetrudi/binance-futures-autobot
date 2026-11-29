@@ -76,6 +76,8 @@ export class BotOrchestrator extends EventEmitter {
   private lastScanAt: number | null = null;
   private lastNewsRefreshAt: number | null = null;
   private lastTickAt: number | null = null;
+  private lastTickBroadcastAt = 0;
+  private lastTickSignature = '';
   private lastExchangeSyncAt = 0;
   private scannerInProgress = false;
   private newsRefreshInProgress = false;
@@ -654,11 +656,31 @@ export class BotOrchestrator extends EventEmitter {
         ]);
       }
 
-      this.emit('tick', {
-        status: this.getBotStatus(),
-        account,
-        positions: latestOpen,
-      });
+      const status = this.getBotStatus();
+      const tickSignature = [
+        status.running ? 1 : 0,
+        status.killSwitchActive ? 1 : 0,
+        status.marketStreamConnected ? 1 : 0,
+        latestOpen.length,
+        account.totalEquity.toFixed(2),
+        account.unrealizedPnl.toFixed(2),
+        account.walletBalance.toFixed(2),
+      ].join('|');
+
+      const shouldBroadcast =
+        latestOpen.length > 0 ||
+        tickSignature !== this.lastTickSignature ||
+        now - this.lastTickBroadcastAt >= 10_000;
+
+      if (shouldBroadcast) {
+        this.lastTickBroadcastAt = now;
+        this.lastTickSignature = tickSignature;
+        this.emit('tick', {
+          status,
+          account,
+          positions: latestOpen,
+        });
+      }
     } catch (err) {
       this.log('ERROR', 'Monitor', 'Position monitor tick failed', {
         error: err instanceof Error ? err.message : String(err),

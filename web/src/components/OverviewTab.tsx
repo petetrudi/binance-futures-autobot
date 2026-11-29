@@ -100,6 +100,19 @@ export function OverviewTab({
   const equityChartRef = useRef<IChartApi | null>(null);
   const equitySeriesRef = useRef<ISeriesApi<'Area'> | null>(null);
   const hasFittedEquityRef = useRef(false);
+  const lastEquitySigRef = useRef<string>('');
+  const [minuteBucketMs, setMinuteBucketMs] = useState(
+    () => Math.floor(Date.now() / 60_000) * 60_000,
+  );
+
+  useEffect(() => {
+    const t = window.setInterval(() => {
+      if (!document.hidden) {
+        setMinuteBucketMs(Math.floor(Date.now() / 60_000) * 60_000);
+      }
+    }, 60_000);
+    return () => window.clearInterval(t);
+  }, []);
 
   const initialCapital =
     account.initialCapitalUsdt && account.initialCapitalUsdt > 0
@@ -109,8 +122,8 @@ export function OverviewTab({
         ? snapshot.settings.risk.maxAccountCapitalUsdt
         : 500;
 
-  // Filter closed & open positions by selected timeRange
-  const cutoffMs = Date.now() - TIME_RANGE_MS[timeRange];
+  // Quantize cutoff to the minute so 2s WS ticks don't invalidate all memos and redraw the canvas
+  const cutoffMs = minuteBucketMs - TIME_RANGE_MS[timeRange];
 
   const filteredClosed = useMemo(() => {
     const list = closedPositions.filter(
@@ -213,11 +226,11 @@ export function OverviewTab({
     const chrono = [...filteredClosed].sort(
       (a, b) => (a.closedAt ?? a.openedAt) - (b.closedAt ?? a.openedAt),
     );
-    const nowSec = Math.floor(Date.now() / 1000);
+    const nowSec = Math.floor(minuteBucketMs / 1000);
     const points: Array<{ time: number; roi: number; pnl: number }> = [];
 
     const firstTsMs =
-      chrono[0]?.openedAt ?? Date.now() - Math.min(TIME_RANGE_MS[timeRange], 3_600_000);
+      chrono[0]?.openedAt ?? minuteBucketMs - Math.min(TIME_RANGE_MS[timeRange], 3_600_000);
     let startSec = Math.floor(firstTsMs / 1000) - 60;
     if (startSec >= nowSec) startSec = nowSec - 60;
 
@@ -237,12 +250,12 @@ export function OverviewTab({
     const finalTime = nowSec <= lastTime ? lastTime + 1 : nowSec;
     points.push({
       time: finalTime,
-      roi: metrics.roiPct,
-      pnl: metrics.netPnl,
+      roi: Number(metrics.roiPct.toFixed(3)),
+      pnl: Number(metrics.netPnl.toFixed(3)),
     });
 
     return points;
-  }, [filteredClosed, initialCapital, metrics.roiPct, metrics.netPnl, timeRange]);
+  }, [filteredClosed, initialCapital, metrics.roiPct, metrics.netPnl, minuteBucketMs, timeRange]);
 
   // Initialize equity AreaSeries chart cleanly once per metricView/timeRange
   useEffect(() => {
@@ -250,6 +263,7 @@ export function OverviewTab({
     if (!el) return;
 
     hasFittedEquityRef.current = false;
+    lastEquitySigRef.current = '';
 
     const chart = createChart(el, {
       width: el.clientWidth,
@@ -308,11 +322,16 @@ export function OverviewTab({
     };
   }, [metricView, timeRange]);
 
-  // Update equity curve points & color smoothly without destroying chart
+  // Update equity curve points & color smoothly only when data signature actually changes
   useEffect(() => {
     const chart = equityChartRef.current;
     const area = equitySeriesRef.current;
     if (!chart || !area || equityCurveData.length === 0) return;
+
+    const lastPt = equityCurveData.at(-1)!;
+    const sig = `${metricView}|${timeRange}|${equityCurveData.length}|${lastPt.time}|${lastPt.roi}|${lastPt.pnl}`;
+    if (sig === lastEquitySigRef.current) return;
+    lastEquitySigRef.current = sig;
 
     const isPositive =
       (metricView === 'ROI' ? metrics.roiPct : metrics.netPnl) >= 0;
@@ -334,7 +353,7 @@ export function OverviewTab({
       chart.timeScale().fitContent();
       hasFittedEquityRef.current = true;
     }
-  }, [equityCurveData, metricView, metrics.roiPct, metrics.netPnl]);
+  }, [equityCurveData, metricView, metrics.roiPct, metrics.netPnl, timeRange]);
 
   // Real Asset Preferences filtered by selected timeRange
   const assetAllocation = useMemo(() => {
@@ -1057,7 +1076,7 @@ export function OverviewTab({
                   <div
                     key={pos.id}
                     onClick={() => onOpenChart(pos.symbol)}
-                    className="group cursor-pointer rounded-xl border border-slate-800/90 bg-[#080C14] p-4 transition hover:border-cyan-500/40 hover:bg-[#0B1220]"
+                    className="deferred-list-card group cursor-pointer rounded-xl border border-slate-800/90 bg-[#080C14] p-4 transition hover:border-cyan-500/40 hover:bg-[#0B1220]"
                   >
                     <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
@@ -1180,7 +1199,7 @@ export function OverviewTab({
                     key={c.symbol}
                     type="button"
                     onClick={() => onOpenChart(c.symbol)}
-                    className="group flex flex-col justify-between gap-2 rounded-xl border border-slate-800/90 bg-[#080C14] p-3.5 text-left transition hover:border-cyan-500/50 hover:bg-[#0C1322]"
+                    className="deferred-compact-card group flex flex-col justify-between gap-2 rounded-xl border border-slate-800/90 bg-[#080C14] p-3.5 text-left transition hover:border-cyan-500/50 hover:bg-[#0C1322]"
                   >
                     <div className="flex w-full items-start justify-between gap-2">
                       <div>

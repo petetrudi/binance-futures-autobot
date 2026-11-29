@@ -6,6 +6,7 @@ import { api } from '../lib/api.js';
 interface PinLockScreenProps {
   pinLength?: number;
   onUnlocked: (session: AuthVerifyResponse) => void;
+  onFirstInput?: () => void;
 }
 
 interface KeyRipple {
@@ -45,7 +46,9 @@ const ASSEMBLE_OFFSETS_PX = [20, 12, 4, -4, -12, -20];
 export function PinLockScreen({
   pinLength = 6,
   onUnlocked,
+  onFirstInput,
 }: PinLockScreenProps) {
+  const preloadedRef = useRef(false);
   const [digits, setDigits] = useState<string[]>([]);
   const [phase, setPhase] = useState<LockPhase>('idle');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -57,6 +60,8 @@ export function PinLockScreen({
 
   const keyRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const slotRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const cachedKeyCenters = useRef<Record<string, { x: number; y: number }>>({});
+  const cachedSlotCenters = useRef<Array<{ x: number; y: number } | null>>([]);
   const idCounter = useRef(0);
   const timersRef = useRef<number[]>([]);
 
@@ -66,11 +71,38 @@ export function PinLockScreen({
     return t;
   }, []);
 
+  // Batch-measure key and slot coordinates on mount/resize so taps never cause layout thrashing
+  const measureGeometry = useCallback(() => {
+    const nextKeys: Record<string, { x: number; y: number }> = {};
+    for (const [k, el] of Object.entries(keyRefs.current)) {
+      if (!el) continue;
+      const r = el.getBoundingClientRect();
+      nextKeys[k] = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    }
+    const nextSlots: Array<{ x: number; y: number } | null> = slotRefs.current.map((el) => {
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    });
+    cachedKeyCenters.current = nextKeys;
+    cachedSlotCenters.current = nextSlots;
+  }, []);
+
   useEffect(() => {
+    const raf = window.requestAnimationFrame(measureGeometry);
+    let resizeTimer: number | null = null;
+    const onResize = () => {
+      if (resizeTimer) window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(measureGeometry, 120);
+    };
+    window.addEventListener('resize', onResize, { passive: true });
     return () => {
+      window.cancelAnimationFrame(raf);
+      if (resizeTimer) window.clearTimeout(resizeTimer);
+      window.removeEventListener('resize', onResize);
       for (const t of timersRef.current) window.clearTimeout(t);
     };
-  }, []);
+  }, [measureGeometry]);
 
   // Countdown timer when rate-limited
   useEffect(() => {
@@ -109,21 +141,19 @@ export function PinLockScreen({
         targetSlotIdx !== undefined &&
         !prefersReducedMotion()
       ) {
-        const keyEl = keyRefs.current[key];
-        const slotEl = slotRefs.current[targetSlotIdx];
-        if (keyEl && slotEl) {
-          const kr = keyEl.getBoundingClientRect();
-          const sr = slotEl.getBoundingClientRect();
+        const keyCenter = cachedKeyCenters.current[key];
+        const slotCenter = cachedSlotCenters.current[targetSlotIdx];
+        if (keyCenter && slotCenter) {
           const fid = ++idCounter.current;
           setFlights((prev) => [
-            ...prev,
+            ...prev.slice(-4),
             {
               id: fid,
               digit: digitForFlight,
-              startX: kr.left + kr.width / 2,
-              startY: kr.top + kr.height / 2,
-              deltaX: sr.left + sr.width / 2 - (kr.left + kr.width / 2),
-              deltaY: sr.top + sr.height / 2 - (kr.top + kr.height / 2),
+              startX: keyCenter.x,
+              startY: keyCenter.y,
+              deltaX: slotCenter.x - keyCenter.x,
+              deltaY: slotCenter.y - keyCenter.y,
             },
           ]);
           schedule(() => {
@@ -183,6 +213,11 @@ export function PinLockScreen({
       if (phase !== 'idle' || lockoutSec > 0) return;
       if (digits.length >= pinLength) return;
 
+      if (!preloadedRef.current) {
+        preloadedRef.current = true;
+        onFirstInput?.();
+      }
+
       const nextIndex = digits.length;
       const nextDigits = [...digits, digit];
       setErrorMessage(null);
@@ -198,7 +233,7 @@ export function PinLockScreen({
         void verifyEnteredPin(nextDigits.join(''));
       }
     },
-    [digits, lockoutSec, phase, pinLength, schedule, triggerKeyFeedback, verifyEnteredPin],
+    [digits, lockoutSec, onFirstInput, phase, pinLength, schedule, triggerKeyFeedback, verifyEnteredPin],
   );
 
   const handleBackspace = useCallback(() => {
@@ -245,19 +280,7 @@ export function PinLockScreen({
         phase === 'exiting' ? 'pin-vault-exit' : ''
       }`}
     >
-      {/* Ambient liquid-glass refraction orbs */}
-      <div
-        aria-hidden="true"
-        className="pin-orb-drift-a pointer-events-none absolute -top-24 -left-24 h-80 w-80 rounded-full bg-cyan-500/20 blur-3xl"
-      />
-      <div
-        aria-hidden="true"
-        className="pin-orb-drift-b pointer-events-none absolute -right-24 -bottom-24 h-96 w-96 rounded-full bg-indigo-500/20 blur-3xl"
-      />
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute top-1/2 left-1/2 h-72 w-72 -translate-x-1/2 -translate-y-1/2 rounded-full bg-emerald-500/10 blur-3xl"
-      />
+      {/* Pre-blurred lightweight dot grid (zero continuous GPU blur passes) */}
       <div aria-hidden="true" className="pin-vault-grid pointer-events-none absolute inset-0" />
 
       {/* Floating glass digit particles flying from pressed keys up into slots */}
@@ -273,7 +296,7 @@ export function PinLockScreen({
                 '--flight-y': `${f.deltaY}px`,
               } as React.CSSProperties
             }
-            className="pin-flight-digit font-mono-num fixed -ml-4 -mt-4 flex h-8 w-8 items-center justify-center rounded-xl border border-cyan-300/70 bg-cyan-400/25 text-base font-bold text-white shadow-[0_0_22px_rgba(34,211,238,0.65)] backdrop-blur-md"
+            className="pin-flight-digit font-mono-num fixed -ml-4 -mt-4 flex h-8 w-8 items-center justify-center rounded-xl border border-cyan-300/75 bg-cyan-400/35 text-base font-bold text-white shadow-[0_0_18px_rgba(34,211,238,0.65)]"
           >
             {f.digit}
           </span>
@@ -303,7 +326,7 @@ export function PinLockScreen({
               />
             )}
             <div
-              className={`relative flex h-14 w-14 items-center justify-center rounded-2xl border backdrop-blur-md transition-colors duration-300 ${
+              className={`relative flex h-14 w-14 items-center justify-center rounded-2xl border transition-colors duration-300 ${
                 isSuccessSequence
                   ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-300 shadow-[0_0_30px_rgba(16,185,129,0.45)]'
                   : phase === 'error'
