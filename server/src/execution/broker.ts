@@ -682,6 +682,8 @@ export class BinanceFuturesBroker implements ExecutionBroker {
         : position.entryPrice - fillPrice) * executed;
     const netRealized = grossPnl - fee;
 
+    this.client.invalidateAccountCaches();
+
     const updated = buildPartialUpdatedPosition(
       position,
       stage,
@@ -780,13 +782,46 @@ export class BinanceFuturesBroker implements ExecutionBroker {
       if (!msg.includes('-2022')) throw err;
     }
 
-    const notional = fillPrice * qty;
-    const fee = notional * (riskConfig.takerFeePct / 100);
+    let notional = fillPrice * qty;
+    let fee = notional * (riskConfig.takerFeePct / 100);
     const grossPnl =
       (position.side === 'LONG'
         ? fillPrice - position.entryPrice
         : position.entryPrice - fillPrice) * qty;
-    const netRealized = grossPnl - fee;
+    let netRealized = grossPnl - fee;
+
+    // Reconcile exact exchange fill price, commission, and realizedPnL when available
+    try {
+      const userTrades = await this.client.getUserTrades(
+        position.symbol,
+        Math.max(0, position.openedAt - 5000),
+        20,
+      );
+      const matchingFills = exchangeOrderId
+        ? userTrades.filter((ut) => String(ut.orderId) === String(exchangeOrderId))
+        : !position.tp1Hit && !position.tp2Hit
+          ? userTrades.filter(
+              (ut) => ut.side === closeSide && ut.time >= position.openedAt,
+            )
+          : [];
+
+      if (matchingFills.length > 0) {
+        const totalFillQty = matchingFills.reduce((s, f) => s + f.qty, 0);
+        if (totalFillQty > 0) {
+          fillPrice =
+            matchingFills.reduce((s, f) => s + f.price * f.qty, 0) / totalFillQty;
+          qty = totalFillQty;
+          notional = fillPrice * qty;
+        }
+        fee = matchingFills.reduce((s, f) => s + f.commission, 0);
+        netRealized =
+          matchingFills.reduce((s, f) => s + f.realizedPnl, 0) - fee;
+      }
+    } catch {
+      // Fallback to local market fill estimate when userTrades query fails or rate-limited
+    }
+
+    this.client.invalidateAccountCaches();
 
     const closed: Position = {
       ...position,
