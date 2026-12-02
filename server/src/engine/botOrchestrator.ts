@@ -49,7 +49,7 @@ import {
   parseGeminiRetryDelayMs,
 } from '../news/sentimentAnalyzer.js';
 import type { TelegramNotifier } from '../notifications/telegramNotifier.js';
-import { evaluateRisk } from '../risk/riskManager.js';
+import { evaluateCorrelationPacing, evaluateRisk } from '../risk/riskManager.js';
 import { evaluateSignal } from '../strategy/decisionEngine.js';
 
 export interface RuntimeCredentials {
@@ -370,6 +370,7 @@ export class BotOrchestrator extends EventEmitter {
 
       // Analyze top candidates concurrently in small batches to avoid burst rate limits
       const cycleSignals: TradeSignal[] = [];
+      const openedThisCycleBySide: Record<'LONG' | 'SHORT', number> = { LONG: 0, SHORT: 0 };
       for (const candidate of candidates) {
         try {
           const [c15m, c1h, c4h] = await Promise.all([
@@ -423,58 +424,71 @@ export class BotOrchestrator extends EventEmitter {
             this.strategyConfig.enableAutoTrading
           ) {
             const openPositions = this.db.getOpenPositions(this.mode);
-            const account = await this.broker.getAccountSummary(
+            const pacingRejection = evaluateCorrelationPacing(
+              signal.action,
               openPositions,
-              this.riskConfig,
+              openedThisCycleBySide[signal.action],
             );
-            const filter = this.getFilter(candidate.symbol, candidate.lastPrice);
-            const recentClosed = this.db.getRecentClosedSymbolTimes(this.mode);
-            const riskEval = evaluateRisk({
-              signal,
-              account,
-              openPositions,
-              symbolFilter: filter,
-              recentClosedSymbolTimes: recentClosed,
-              riskConfig: this.riskConfig,
-              botState: {
-                killSwitchActive: this.killSwitchActive,
-                running: this.running,
-              },
-            });
-
-            if (riskEval.approved) {
-              const opened = await this.broker.openPosition(
-                signal,
-                riskEval,
-                filter,
-                this.riskConfig,
-              );
-              signal = { ...signal, executed: true };
-              this.log(
-                'SUCCESS',
-                'Execution',
-                `Opened ${opened.side} ${opened.symbol} @ ${opened.entryPrice} (${opened.quantity} qty, ${opened.leverage}x)`,
-                {
-                  positionId: opened.id,
-                  stopLoss: opened.stopLoss,
-                  tp1: opened.takeProfit1,
-                  tp2: opened.takeProfit2,
-                  tp3: opened.takeProfit3,
-                },
-              );
-              void this.telegram.sendAlert(`OPEN ${opened.side} ${opened.symbol}`, [
-                `Mode: ${this.mode} (${opened.leverage}x Isolated)`,
-                `Entry: ${opened.entryPrice}`,
-                `Qty: ${opened.quantity}`,
-                `SL: ${opened.stopLoss} | TP1: ${opened.takeProfit1} | TP2: ${opened.takeProfit2} | TP3: ${opened.takeProfit3}`,
-                `Confidence: ${signal.confidence}%`,
-              ]);
-              this.emitSnapshotUpdate();
-            } else if (riskEval.rejectionReason) {
+            if (pacingRejection) {
               signal = {
                 ...signal,
-                vetoReasons: [...signal.vetoReasons, `Risk: ${riskEval.rejectionReason}`],
+                vetoReasons: [...signal.vetoReasons, `Risk: ${pacingRejection}`],
               };
+            } else {
+              const account = await this.broker.getAccountSummary(
+                openPositions,
+                this.riskConfig,
+              );
+              const filter = this.getFilter(candidate.symbol, candidate.lastPrice);
+              const recentClosed = this.db.getRecentClosedSymbolTimes(this.mode);
+              const riskEval = evaluateRisk({
+                signal,
+                account,
+                openPositions,
+                symbolFilter: filter,
+                recentClosedSymbolTimes: recentClosed,
+                riskConfig: this.riskConfig,
+                botState: {
+                  killSwitchActive: this.killSwitchActive,
+                  running: this.running,
+                },
+              });
+
+              if (riskEval.approved) {
+                const opened = await this.broker.openPosition(
+                  signal,
+                  riskEval,
+                  filter,
+                  this.riskConfig,
+                );
+                openedThisCycleBySide[signal.action] += 1;
+                signal = { ...signal, executed: true };
+                this.log(
+                  'SUCCESS',
+                  'Execution',
+                  `Opened ${opened.side} ${opened.symbol} @ ${opened.entryPrice} (${opened.quantity} qty, ${opened.leverage}x)`,
+                  {
+                    positionId: opened.id,
+                    stopLoss: opened.stopLoss,
+                    tp1: opened.takeProfit1,
+                    tp2: opened.takeProfit2,
+                    tp3: opened.takeProfit3,
+                  },
+                );
+                void this.telegram.sendAlert(`OPEN ${opened.side} ${opened.symbol}`, [
+                  `Mode: ${this.mode} (${opened.leverage}x Isolated)`,
+                  `Entry: ${opened.entryPrice}`,
+                  `Qty: ${opened.quantity}`,
+                  `SL: ${opened.stopLoss} | TP1: ${opened.takeProfit1} | TP2: ${opened.takeProfit2} | TP3: ${opened.takeProfit3}`,
+                  `Confidence: ${signal.confidence}%`,
+                ]);
+                this.emitSnapshotUpdate();
+              } else if (riskEval.rejectionReason) {
+                signal = {
+                  ...signal,
+                  vetoReasons: [...signal.vetoReasons, `Risk: ${riskEval.rejectionReason}`],
+                };
+              }
             }
           }
 

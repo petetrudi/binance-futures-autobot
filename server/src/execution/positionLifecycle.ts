@@ -193,7 +193,7 @@ export function evaluatePositionTick(
     }
   }
 
-  // 4b. Early Break-Even Lock: protect entry + fees once price travels >= 0.55R before TP1
+  // 4b. Early Break-Even Lock: protect entry + fees once price travels >= 0.50R before TP1
   if (!position.tp1Hit && !position.trailingActive) {
     const initialRisk =
       Math.abs(position.takeProfit1 - position.entryPrice) /
@@ -201,7 +201,7 @@ export function evaluatePositionTick(
     const favorableMove = isLong
       ? peakPrice - position.entryPrice
       : position.entryPrice - peakPrice;
-    if (initialRisk > 0 && favorableMove >= initialRisk * 0.55) {
+    if (initialRisk > 0 && favorableMove >= initialRisk * 0.5) {
       const beBuffer = 0.0012;
       const candidateBeSl = isLong
         ? position.entryPrice * (1 + beBuffer)
@@ -215,7 +215,7 @@ export function evaluatePositionTick(
           newStopLoss: candidateBeSl,
           updatedPeakPrice: peakPrice,
           activateTrailing: false,
-          reason: `Early break-even lock at +0.55R (${candidateBeSl.toFixed(4)})`,
+          reason: `Early break-even lock at +0.50R (${candidateBeSl.toFixed(4)})`,
         };
       }
     }

@@ -51,6 +51,30 @@ export function estimateIsolatedLiquidationPrice(
 }
 
 /**
+ * Prevents stacking multiple correlated same-direction bets in a single scan cycle
+ * or while an existing same-side position is already suffering >1.5% ROE drawdown.
+ */
+export function evaluateCorrelationPacing(
+  side: 'LONG' | 'SHORT',
+  openPositions: Position[],
+  openedThisCycleCount: number,
+): string | null {
+  if (openedThisCycleCount >= 1) {
+    return 'Cycle pacing: max 1 new same-direction entry per scan';
+  }
+  const hasUnderPressure = openPositions.some(
+    (p) =>
+      p.side === side &&
+      p.isolatedMargin > 0 &&
+      p.unrealizedPnl / p.isolatedMargin <= -0.015,
+  );
+  if (hasUnderPressure) {
+    return 'Correlation guard: existing same-direction position under pressure';
+  }
+  return null;
+}
+
+/**
  * Enforces portfolio circuit breakers, correlation caps, cooldowns, and ATR-based position sizing.
  */
 export function evaluateRisk({

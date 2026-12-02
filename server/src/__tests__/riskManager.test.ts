@@ -210,4 +210,27 @@ describe('Risk management engine', () => {
     expect(res.approved).toBe(false);
     expect(res.rejectionReason?.toLowerCase()).toContain('cooldown');
   });
+
+  it('enforces per-cycle same-direction pacing and blocks stacking while same-side trade is underwater', async () => {
+    const { evaluateCorrelationPacing } = await import('../risk/riskManager.js');
+
+    // Already opened 1 LONG this scan cycle -> block second LONG burst in same cycle
+    expect(evaluateCorrelationPacing('LONG', [], 1)).toMatch(/cycle/i);
+
+    // Existing open LONG is currently red > 1.5% ROE -> block stacking more LONGs
+    const redLong = {
+      ...makeOpenPosition('ETHUSDT', 'LONG'),
+      isolatedMargin: 50,
+      unrealizedPnl: -1.1, // -2.2% ROE
+    };
+    expect(evaluateCorrelationPacing('LONG', [redLong], 0)).toMatch(/under pressure|losing|drawdown/i);
+
+    // Existing LONG is healthy / green -> allow next cycle's LONG
+    const greenLong = {
+      ...makeOpenPosition('ETHUSDT', 'LONG'),
+      isolatedMargin: 50,
+      unrealizedPnl: 1.4,
+    };
+    expect(evaluateCorrelationPacing('LONG', [greenLong], 0)).toBeNull();
+  });
 });

@@ -21,7 +21,7 @@ describe('BotDatabase (node:sqlite)', () => {
     const paper = db.getPaperAccount();
 
     expect(risk.defaultLeverage).toBe(DEFAULT_RISK_CONFIG.defaultLeverage);
-    expect(risk.maxSameDirectionPositions).toBe(4);
+    expect(risk.maxSameDirectionPositions).toBe(3);
     expect(strategy.minConfidence).toBe(DEFAULT_STRATEGY_CONFIG.minConfidence);
     expect(paper.balance).toBe(500);
     db.close();
@@ -191,7 +191,13 @@ describe('BotDatabase (node:sqlite)', () => {
       .prepare('INSERT INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)')
       .run(
         'strategy_config',
-        JSON.stringify({ tp1RiskReward: 1.5, tp2RiskReward: 2.8, scannerTopN: 8, minConfidence: 72 }),
+        JSON.stringify({
+          tp1RiskReward: 1.5,
+          tp2RiskReward: 2.8,
+          scannerTopN: 8,
+          minConfidence: 70,
+          minVolume24hUsdt: 25_000_000,
+        }),
         now,
       );
     raw
@@ -200,12 +206,49 @@ describe('BotDatabase (node:sqlite)', () => {
         'risk_config',
         JSON.stringify({
           ...DEFAULT_RISK_CONFIG,
-          maxConcurrentPositions: 5,
-          maxSameDirectionPositions: 2,
+          defaultLeverage: 5,
+          maxConcurrentPositions: 10,
+          maxSameDirectionPositions: 10,
+          maxDailyLossPct: 10,
           maxMarginPerTradePct: 10,
           maxAccountCapitalUsdt: 500,
         }),
         now,
+      );
+    raw.exec(`
+      CREATE TABLE news_items (
+        id TEXT PRIMARY KEY, url_hash TEXT UNIQUE NOT NULL, source TEXT NOT NULL,
+        title TEXT NOT NULL, url TEXT NOT NULL, published_at INTEGER NOT NULL,
+        symbols_json TEXT NOT NULL, sentiment TEXT NOT NULL, score REAL NOT NULL,
+        impact TEXT NOT NULL, is_black_swan INTEGER NOT NULL DEFAULT 0,
+        summary TEXT NOT NULL, analysis_source TEXT NOT NULL, created_at INTEGER NOT NULL
+      );
+    `);
+    raw
+      .prepare(
+        `INSERT INTO news_items (
+          id, url_hash, source, title, url, published_at, symbols_json,
+          sentiment, score, impact, is_black_swan, summary, analysis_source, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        'n-noncrypto', 'h-nc', 'Decrypt',
+        'Amazon enters open-weight AI race with first frontier model, Ergo',
+        'https://example.com/nc', now, '["MARKET"]', 'NEUTRAL', 0, 'LOW', 0,
+        'NEUTRAL (+0): Amazon AI model', 'LEXICON', now,
+      );
+    raw
+      .prepare(
+        `INSERT INTO news_items (
+          id, url_hash, source, title, url, published_at, symbols_json,
+          sentiment, score, impact, is_black_swan, summary, analysis_source, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        'n-falsebs', 'h-bs', 'CoinTelegraph',
+        'French bank’s $133M hack tops November crypto-linked thefts: PeckShield',
+        'https://example.com/bs', now, '["MARKET"]', 'BEARISH', -80, 'CRITICAL', 1,
+        'CRITICAL RISK: French bank', 'LEXICON', now,
       );
     raw
       .prepare(
@@ -234,6 +277,7 @@ describe('BotDatabase (node:sqlite)', () => {
       expect(strat.tp2ClosePct).toBe(30);
       expect(strat.scannerTopN).toBe(20);
       expect(strat.minConfidence).toBe(65);
+      expect(strat.minVolume24hUsdt).toBe(15_000_000);
 
       // Subsequent custom user change (e.g. 15 pairs and 60% confidence) should persist across restarts
       migrated.saveStrategyConfig({ ...strat, scannerTopN: 15, minConfidence: 60 });
@@ -242,12 +286,22 @@ describe('BotDatabase (node:sqlite)', () => {
       expect(migrated.getStrategyConfig().scannerTopN).toBe(15);
       expect(migrated.getStrategyConfig().minConfidence).toBe(60);
 
-      // Legacy same-direction cap of 2 unlocks to match 5 concurrent positions, and custom edits persist
-      expect(migrated.getRiskConfig().maxSameDirectionPositions).toBe(5);
-      migrated.saveRiskConfig({ ...migrated.getRiskConfig(), maxSameDirectionPositions: 3 });
+      // Balanced Lead Trader portfolio guard unlocks/caps extreme 10/10/10% while keeping user leverage
+      expect(migrated.getRiskConfig().defaultLeverage).toBe(5);
+      expect(migrated.getRiskConfig().maxConcurrentPositions).toBe(5);
+      expect(migrated.getRiskConfig().maxSameDirectionPositions).toBe(3);
+      expect(migrated.getRiskConfig().maxDailyLossPct).toBe(5);
+
+      migrated.saveRiskConfig({ ...migrated.getRiskConfig(), maxSameDirectionPositions: 4 });
       migrated.close();
       migrated = new BotDatabase(dbPath);
-      expect(migrated.getRiskConfig().maxSameDirectionPositions).toBe(3);
+      expect(migrated.getRiskConfig().maxSameDirectionPositions).toBe(4);
+
+      // Legacy non-crypto news removed and false-positive Lexicon Black Swan re-scored cleanly
+      const cleanedNews = migrated.getRecentNews(20);
+      expect(cleanedNews.some((n) => n.id === 'n-noncrypto')).toBe(false);
+      const rescored = cleanedNews.find((n) => n.id === 'n-falsebs');
+      expect(rescored?.isBlackSwan).toBe(false);
 
       const closed = migrated.getClosedPositions('TESTNET');
       expect(closed).toHaveLength(1);

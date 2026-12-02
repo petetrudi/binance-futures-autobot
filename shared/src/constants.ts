@@ -4,9 +4,9 @@ export const DEFAULT_RISK_CONFIG: RiskConfig = {
   defaultLeverage: 2,
   riskPerTradePct: 0.75,
   maxMarginPerTradePct: 10,
-  maxConcurrentPositions: 2,
-  maxSameDirectionPositions: 4,
-  maxDailyLossPct: 3,
+  maxConcurrentPositions: 5,
+  maxSameDirectionPositions: 3,
+  maxDailyLossPct: 5,
   symbolCooldownMinutes: 45,
   takerFeePct: 0.05,
   slippagePct: 0.03,
@@ -14,7 +14,7 @@ export const DEFAULT_RISK_CONFIG: RiskConfig = {
 };
 
 export const DEFAULT_STRATEGY_CONFIG: StrategyConfig = {
-  minVolume24hUsdt: 20_000_000,
+  minVolume24hUsdt: 15_000_000,
   scannerTopN: 20,
   minConfidence: 65,
   minRiskReward: 1.8,

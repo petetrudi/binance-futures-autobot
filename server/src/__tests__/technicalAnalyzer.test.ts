@@ -16,6 +16,7 @@ describe('Multi-timeframe technical analyzer', () => {
     expect(analysis.regime).toBe('STRONG_TREND_UP');
     expect(analysis.technicalScore).toBeGreaterThan(40);
     expect(analysis.suggestedLongPlan.stopLoss).toBeLessThan(analysis.suggestedLongPlan.entryPrice);
+    expect(analysis.suggestedLongPlan.stopDistancePct).toBeGreaterThanOrEqual(0.011);
     expect(analysis.suggestedLongPlan.takeProfit1).toBeGreaterThan(analysis.suggestedLongPlan.entryPrice);
     expect(analysis.suggestedLongPlan.takeProfit2).toBeGreaterThan(analysis.suggestedLongPlan.takeProfit1);
     expect(analysis.suggestedLongPlan.takeProfit3).toBeGreaterThan(analysis.suggestedLongPlan.takeProfit2);

@@ -15,6 +15,8 @@ import {
   type TradeSignal,
   type TradingMode,
 } from '@bot/shared';
+import { isCryptoRelevantArticle } from '../news/newsFetcher.js';
+import { analyzeArticleLexicon } from '../news/sentimentAnalyzer.js';
 
 export interface PaperAccountRow {
   balance: number;
@@ -294,6 +296,82 @@ export class BotDatabase {
     }
     if (!migratedConf65) {
       this.setSetting('migrated_confidence_65', true);
+    }
+
+    const migratedLeadGuard = this.getSetting<boolean>('migrated_lead_trader_guard_v1', false);
+    if (!migratedLeadGuard) {
+      const latestRisk = this.getSetting<Partial<RiskConfig>>('risk_config', {});
+      this.saveRiskConfig({
+        ...DEFAULT_RISK_CONFIG,
+        ...latestRisk,
+        maxConcurrentPositions: Math.min(
+          latestRisk.maxConcurrentPositions ?? DEFAULT_RISK_CONFIG.maxConcurrentPositions,
+          5,
+        ),
+        maxSameDirectionPositions: Math.min(
+          latestRisk.maxSameDirectionPositions ?? DEFAULT_RISK_CONFIG.maxSameDirectionPositions,
+          3,
+        ),
+        maxDailyLossPct: Math.min(
+          latestRisk.maxDailyLossPct ?? DEFAULT_RISK_CONFIG.maxDailyLossPct,
+          5,
+        ),
+      });
+
+      const latestStrat = this.getSetting<Partial<StrategyConfig>>('strategy_config', {});
+      this.saveStrategyConfig({
+        ...DEFAULT_STRATEGY_CONFIG,
+        ...latestStrat,
+        minConfidence:
+          latestStrat.minConfidence === undefined || latestStrat.minConfidence > 65
+            ? DEFAULT_STRATEGY_CONFIG.minConfidence
+            : latestStrat.minConfidence,
+        minVolume24hUsdt:
+          latestStrat.minVolume24hUsdt === undefined || latestStrat.minVolume24hUsdt >= 20_000_000
+            ? DEFAULT_STRATEGY_CONFIG.minVolume24hUsdt
+            : latestStrat.minVolume24hUsdt,
+      });
+      this.setSetting('migrated_lead_trader_guard_v1', true);
+    }
+
+    const migratedCleanNews = this.getSetting<boolean>('migrated_clean_news_v1', false);
+    if (!migratedCleanNews) {
+      const lexiconRows = this.db
+        .prepare(
+          "SELECT id, title, summary, is_black_swan FROM news_items WHERE analysis_source = 'LEXICON'",
+        )
+        .all() as Array<{
+        id: string;
+        title: string;
+        summary: string;
+        is_black_swan: number;
+      }>;
+
+      const deleteStmt = this.db.prepare('DELETE FROM news_items WHERE id = ?');
+      const updateStmt = this.db.prepare(
+        'UPDATE news_items SET sentiment = ?, score = ?, impact = ?, is_black_swan = ?, summary = ? WHERE id = ?',
+      );
+
+      for (const row of lexiconRows) {
+        if (!isCryptoRelevantArticle(row.title, row.summary)) {
+          deleteStmt.run(row.id);
+          continue;
+        }
+        if (row.is_black_swan === 1) {
+          const rescored = analyzeArticleLexicon(row.title, '');
+          if (!rescored.isBlackSwan) {
+            updateStmt.run(
+              rescored.sentiment,
+              rescored.score,
+              rescored.impact,
+              0,
+              rescored.summary,
+              row.id,
+            );
+          }
+        }
+      }
+      this.setSetting('migrated_clean_news_v1', true);
     }
 
     const existingPaper = this.db

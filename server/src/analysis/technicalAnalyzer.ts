@@ -81,9 +81,9 @@ function buildTradePlan(
   nearestResistance: number | null,
   config: StrategyConfig,
 ): TradePlan {
-  const safeAtr = Math.max(atrVal, price * 0.004);
+  const safeAtr = Math.max(atrVal, price * 0.007);
   const baseDistance = safeAtr * config.stopLossAtrMultiplier;
-  const minDistance = price * 0.006;
+  const minDistance = price * 0.011;
   const maxDistance = price * 0.055;
 
   let stopLoss: number;
