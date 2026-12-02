@@ -68,14 +68,15 @@ export function scanMarketCandidates(
     const logVol = Math.log10(Math.max(quoteVolume, 1));
     const liquidityScore = clamp(((logVol - 7.0) / 2.7) * 35, 5, 35);
 
-    // 2. Intraday volatility sweet-spot (0..35): 3%-14% ideal intraday movement
+    // 2. Intraday volatility sweet-spot (0..35): 2.5%-14% steady movement; penalize extreme blow-off whipsaws
     let volatilityScore = 0;
     const absMove = Math.abs(priceChange);
-    if (intradayRangePct >= 2.5 && intradayRangePct <= 16) {
+    if (intradayRangePct >= 2.5 && intradayRangePct <= 14) {
       volatilityScore = 22 + Math.min(13, absMove * 1.4);
-    } else if (intradayRangePct > 16) {
-      // Penalize extreme blow-off spikes slightly to avoid liquidation wicks
-      volatilityScore = 20;
+    } else if (intradayRangePct > 14 && intradayRangePct <= 20) {
+      volatilityScore = 18;
+    } else if (intradayRangePct > 20) {
+      volatilityScore = 8;
     } else {
       volatilityScore = clamp(intradayRangePct * 7, 2, 18);
     }

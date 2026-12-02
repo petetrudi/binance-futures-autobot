@@ -7,7 +7,7 @@ export const DEFAULT_RISK_CONFIG: RiskConfig = {
   maxConcurrentPositions: 5,
   maxSameDirectionPositions: 3,
   maxDailyLossPct: 5,
-  symbolCooldownMinutes: 45,
+  symbolCooldownMinutes: 90,
   takerFeePct: 0.05,
   slippagePct: 0.03,
   maxAccountCapitalUsdt: 500,

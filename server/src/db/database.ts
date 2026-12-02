@@ -334,6 +334,22 @@ export class BotDatabase {
       this.setSetting('migrated_lead_trader_guard_v1', true);
     }
 
+    const migratedCooldown90 = this.getSetting<boolean>('migrated_sl_cooldown_90', false);
+    if (!migratedCooldown90) {
+      const latestRisk = this.getSetting<Partial<RiskConfig>>('risk_config', {});
+      if (
+        latestRisk.symbolCooldownMinutes === undefined ||
+        latestRisk.symbolCooldownMinutes < 90
+      ) {
+        this.saveRiskConfig({
+          ...DEFAULT_RISK_CONFIG,
+          ...latestRisk,
+          symbolCooldownMinutes: DEFAULT_RISK_CONFIG.symbolCooldownMinutes,
+        });
+      }
+      this.setSetting('migrated_sl_cooldown_90', true);
+    }
+
     const migratedCleanNews = this.getSetting<boolean>('migrated_clean_news_v1', false);
     if (!migratedCleanNews) {
       const lexiconRows = this.db

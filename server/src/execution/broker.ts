@@ -524,10 +524,59 @@ export class BinanceFuturesBroker implements ExecutionBroker {
       clientOrderId: `bot_open_${signal.symbol}_${now}`.slice(0, 32),
     });
 
-    const fillPrice = entryRes.avgPrice > 0 ? entryRes.avgPrice : signal.entryPrice;
-    const qty = entryRes.executedQty > 0 ? entryRes.executedQty : riskEval.quantity;
-    const slPrice = formatPrice(signal.stopLoss, filter);
-    const tp3Price = formatPrice(signal.takeProfit3, filter);
+    let fillPrice = entryRes.avgPrice;
+    let qty = entryRes.executedQty > 0 ? entryRes.executedQty : riskEval.quantity;
+    let actualEntryFee: number | null = null;
+
+    // Reconcile exact exchange entry fill price & fee immediately (handles avgPrice=0 on Testnet MARKET orders)
+    try {
+      let matchingOpenFills = (
+        await this.client.getUserTrades(signal.symbol, Math.max(0, now - 5000), 15)
+      ).filter((ut) => (entryRes.orderId ? String(ut.orderId) === String(entryRes.orderId) : ut.side === orderSide));
+      if (matchingOpenFills.length === 0 && fillPrice <= 0) {
+        await new Promise((r) => setTimeout(r, 250));
+        matchingOpenFills = (
+          await this.client.getUserTrades(signal.symbol, Math.max(0, now - 5000), 15)
+        ).filter((ut) => (entryRes.orderId ? String(ut.orderId) === String(entryRes.orderId) : ut.side === orderSide));
+      }
+      if (matchingOpenFills.length > 0) {
+        const filledQty = matchingOpenFills.reduce((s, f) => s + f.qty, 0);
+        if (filledQty > 0) {
+          fillPrice =
+            matchingOpenFills.reduce((s, f) => s + f.price * f.qty, 0) / filledQty;
+          qty = filledQty;
+        }
+        actualEntryFee = matchingOpenFills.reduce((s, f) => s + f.commission, 0);
+      }
+    } catch {
+      // Fall back to order response / position risk
+    }
+
+    if (fillPrice <= 0 && typeof this.client.getPositionRisks === 'function') {
+      try {
+        const risks = await this.client.getPositionRisks();
+        const posRisk = risks.find((r) => r.symbol === signal.symbol);
+        if (posRisk && posRisk.entryPrice > 0) {
+          fillPrice = posRisk.entryPrice;
+        }
+      } catch {
+        // Fall back to signal.entryPrice
+      }
+    }
+
+    if (fillPrice <= 0) fillPrice = signal.entryPrice;
+
+    // Re-anchor SL and TP1/TP2/TP3 to the real exchange fill price so Break-Even never anchors below fill
+    const slOffset = Math.abs(signal.entryPrice - signal.stopLoss);
+    const tp1Offset = Math.abs(signal.takeProfit1 - signal.entryPrice);
+    const tp2Offset = Math.abs(signal.takeProfit2 - signal.entryPrice);
+    const tp3Offset = Math.abs(signal.takeProfit3 - signal.entryPrice);
+    const sign = side === 'LONG' ? 1 : -1;
+
+    const slPrice = formatPrice(fillPrice - sign * slOffset, filter);
+    const tp1Price = formatPrice(fillPrice + sign * tp1Offset, filter);
+    const tp2Price = formatPrice(fillPrice + sign * tp2Offset, filter);
+    const tp3Price = formatPrice(fillPrice + sign * tp3Offset, filter);
 
     const [slOrderId, tpOrderId] = await Promise.all([
       this.client
@@ -551,7 +600,8 @@ export class BinanceFuturesBroker implements ExecutionBroker {
     ]);
 
     const notional = fillPrice * qty;
-    const fee = notional * (riskConfig.takerFeePct / 100);
+    const fee =
+      actualEntryFee !== null ? actualEntryFee : notional * (riskConfig.takerFeePct / 100);
 
     const pos: Position = {
       id: randomUUID(),
@@ -566,8 +616,8 @@ export class BinanceFuturesBroker implements ExecutionBroker {
       leverage: riskEval.leverage,
       isolatedMargin: notional / riskEval.leverage,
       stopLoss: slPrice,
-      takeProfit1: formatPrice(signal.takeProfit1, filter),
-      takeProfit2: formatPrice(signal.takeProfit2, filter),
+      takeProfit1: tp1Price,
+      takeProfit2: tp2Price,
       takeProfit3: tp3Price,
       tp1Hit: false,
       tp2Hit: false,
@@ -798,15 +848,22 @@ export class BinanceFuturesBroker implements ExecutionBroker {
       const userTrades = await this.client.getUserTrades(
         position.symbol,
         Math.max(0, position.openedAt - 5000),
-        20,
+        50,
+      );
+      const recordedOrderIds = new Set(
+        this.db
+          .getRecentTrades(this.mode, 100)
+          .filter((t) => t.positionId === position.id && t.exchangeOrderId)
+          .map((t) => String(t.exchangeOrderId)),
       );
       const matchingFills = exchangeOrderId
         ? userTrades.filter((ut) => String(ut.orderId) === String(exchangeOrderId))
-        : !position.tp1Hit && !position.tp2Hit
-          ? userTrades.filter(
-              (ut) => ut.side === closeSide && ut.time >= position.openedAt,
-            )
-          : [];
+        : userTrades.filter(
+            (ut) =>
+              ut.side === closeSide &&
+              ut.time >= position.openedAt &&
+              !recordedOrderIds.has(String(ut.orderId)),
+          );
 
       if (matchingFills.length > 0) {
         const totalFillQty = matchingFills.reduce((s, f) => s + f.qty, 0);

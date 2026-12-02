@@ -177,11 +177,16 @@ describe('Position lifecycle 3-TP state machine', () => {
     expect(decision.activateTrailing).toBe(true);
   });
 
-  it('locks stop-loss at early break-even (+0.50R) before TP1 without prematurely activating trailing', () => {
+  it('locks stop-loss at early break-even (+0.75R) before TP1 without prematurely activating trailing', () => {
     const pos = makePosition(); // entry 2000, SL 1960 (risk = 40), TP1 2040
+    // +0.525R should HOLD so normal noise does not choke the trade early
+    expect(
+      evaluatePositionTick(pos, 2021, 20, NEUTRAL_NEWS, 1_040_000, DEFAULT_STRATEGY_CONFIG).type,
+    ).toBe('HOLD');
+
     const earlyLock = evaluatePositionTick(
       pos,
-      2021, // +0.525R move (>= 0.50R)
+      2031.5, // +0.7875R move (>= 0.75R)
       20,
       NEUTRAL_NEWS,
       1_050_000,
@@ -190,7 +195,7 @@ describe('Position lifecycle 3-TP state machine', () => {
     expect(earlyLock.type).toBe('UPDATE_TRAILING_SL');
     if (earlyLock.type !== 'UPDATE_TRAILING_SL') throw new Error('Expected UPDATE_TRAILING_SL');
     expect(earlyLock.activateTrailing).toBe(false);
-    expect(earlyLock.newStopLoss).toBeGreaterThan(pos.entryPrice);
+    expect(earlyLock.newStopLoss).toBeGreaterThanOrEqual(pos.entryPrice * 1.002);
 
     // Once SL is locked at break-even, subsequent pre-TP1 ticks should HOLD cleanly without looping
     const afterLock = evaluatePositionTick(

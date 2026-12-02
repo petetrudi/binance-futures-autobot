@@ -153,20 +153,20 @@ describe('Multi-timeframe technical analyzer', () => {
     expect(fadeAnalysis.technicalScore).toBeLessThanOrEqual(-65);
   });
 
-  it('detects high-probability ranging mean-reversion bounces at Lower Bollinger Band', () => {
-    const base15m = makeChopCandles(80, 100, 0.004, 15 * 60_000);
-    const flat1h = makeChopCandles(80, 100, 0.003, 60 * 60_000);
-    const flat4h = makeChopCandles(80, 100, 0.003, 4 * 60 * 60_000);
+  it('detects high-probability ranging mean-reversion bounces only with bullish reversal price action and no bearish stack breakdown', () => {
+    const uptrendBase = makeTrendCandles(80, 95, 0.08, 0.002, 15 * 60_000);
+    const flat1h = makeChopCandles(80, 101, 0.003, 60 * 60_000);
+    const flat4h = makeChopCandles(80, 101, 0.003, 4 * 60 * 60_000);
 
-    // Sharp multi-bar flush into Lower BB followed by bullish rejection wick bounce
-    let t = base15m.at(-1)!.closeTime + 1;
-    let p = base15m.at(-1)!.close;
-    const flush = [-1.1, -1.2, -1.1, -1.0, -0.9].map((delta) => {
+    // Controlled 3-bar pullback to Lower BB while broader 15m EMA50 stays >= EMA200, ending in bullish rejection wick
+    let t = uptrendBase.at(-1)!.closeTime + 1;
+    let p = uptrendBase.at(-1)!.close;
+    const pullback = [-0.65, -0.75, -0.65].map((delta) => {
       const c = {
         openTime: t,
         open: p,
-        high: p + 0.1,
-        low: p + delta - 0.15,
+        high: p + 0.05,
+        low: p + delta - 0.08,
         close: p + delta,
         volume: 1_100,
         closeTime: t + 15 * 60_000 - 1,
@@ -178,18 +178,18 @@ describe('Multi-timeframe technical analyzer', () => {
     });
     const bouncePin = {
       openTime: t,
-      open: p + 0.05,
-      high: p + 0.35,
-      low: p - 1.4,
-      close: p + 0.3,
+      open: p + 0.04,
+      high: p + 0.25,
+      low: p - 1.2,
+      close: p + 0.22,
       volume: 1_250,
       closeTime: t + 15 * 60_000 - 1,
-      quoteVolume: (p + 0.3) * 1_250,
+      quoteVolume: (p + 0.22) * 1_250,
     };
 
     const rangeAnalysis = analyzeMultiTimeframe(
       'XRPUSDT',
-      [...base15m, ...flush, bouncePin],
+      [...uptrendBase, ...pullback, bouncePin],
       flat1h,
       flat4h,
       0.0,
@@ -197,5 +197,10 @@ describe('Multi-timeframe technical analyzer', () => {
     expect(rangeAnalysis.regime).toBe('RANGING');
     expect(rangeAnalysis.reasons.some((r) => r.toLowerCase().includes('mean-reversion'))).toBe(true);
     expect(rangeAnalysis.technicalScore).toBeGreaterThanOrEqual(65);
+
+    // Must NOT catch falling knife when 15m EMA 9 < 21 < 50 bearish stack below EMA 200 is active
+    const bearishKnife15m = makeTrendCandles(120, 120, -0.25, 0.002, 15 * 60_000);
+    const knifeAnalysis = analyzeMultiTimeframe('TRUMPUSDT', bearishKnife15m, flat1h, flat4h, 0.0);
+    expect(knifeAnalysis.technicalScore).toBeLessThan(0);
   });
 });

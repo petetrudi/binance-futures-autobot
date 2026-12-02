@@ -134,4 +134,15 @@ describe('Auto-Scanner ranking engine', () => {
     expect(candidates).toHaveLength(20);
     expect(candidates.some((c) => c.symbol === 'BTCUSDT')).toBe(true);
   });
+
+  it('penalizes extreme whipsaw blow-off pairs (>20% intraday span) vs steady liquid pairs', () => {
+    const tickers: MarketTicker[] = [
+      makeTicker('ETHUSDT', 400_000_000, 3.2, 6.0),
+      makeTicker('TRUMPUSDT', 400_000_000, -8.5, 38.0),
+    ];
+    const allow = new Set(['ETHUSDT', 'TRUMPUSDT']);
+    const ranked = scanMarketCandidates(tickers, [], allow, DEFAULT_STRATEGY_CONFIG);
+    expect(ranked[0]?.symbol).toBe('ETHUSDT');
+    expect(ranked[0]!.volatilityScore).toBeGreaterThan(ranked[1]!.volatilityScore);
+  });
 });

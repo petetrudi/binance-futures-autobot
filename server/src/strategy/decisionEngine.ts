@@ -95,10 +95,14 @@ export function evaluateSignal({
   }
 
   if (technical.symbol !== 'BTCUSDT') {
-    if (rawSide === 'LONG' && btcChange1hPct <= -strategyConfig.btcMacroShockPct) {
+    const btcShockThreshold =
+      technical.regime === 'RANGING'
+        ? Math.min(strategyConfig.btcMacroShockPct, 1.0)
+        : strategyConfig.btcMacroShockPct;
+    if (rawSide === 'LONG' && btcChange1hPct <= -btcShockThreshold) {
       vetoReasons.push(`BTC 1H macro dump (${btcChange1hPct.toFixed(2)}%) blocks altcoin LONG`);
     }
-    if (rawSide === 'SHORT' && btcChange1hPct >= strategyConfig.btcMacroShockPct) {
+    if (rawSide === 'SHORT' && btcChange1hPct >= btcShockThreshold) {
       vetoReasons.push(`BTC 1H macro surge (+${btcChange1hPct.toFixed(2)}%) blocks altcoin SHORT`);
     }
   }

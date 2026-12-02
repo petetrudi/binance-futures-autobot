@@ -83,6 +83,7 @@ export class BotOrchestrator extends EventEmitter {
   private lastNewsRefreshAt: number | null = null;
   private geminiCooldownUntilMs = 0;
   private lastGeminiBatchAt = 0;
+  private scannerSkipWarnAt = new Map<string, number>();
   private lastTickAt: number | null = null;
   private lastTickBroadcastAt = 0;
   private lastTickSignature = '';
@@ -498,9 +499,14 @@ export class BotOrchestrator extends EventEmitter {
           }
           cycleSignals.push(signal);
         } catch (err) {
-          this.log('WARN', 'Scanner', `Skipped ${candidate.symbol} analysis`, {
-            error: err instanceof Error ? err.message : String(err),
-          });
+          const nowTs = Date.now();
+          const lastWarned = this.scannerSkipWarnAt.get(candidate.symbol) ?? 0;
+          if (nowTs - lastWarned >= 30 * 60_000) {
+            this.scannerSkipWarnAt.set(candidate.symbol, nowTs);
+            this.log('WARN', 'Scanner', `Skipped ${candidate.symbol} analysis`, {
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
         }
         if (candidates.length > 10) {
           await new Promise((resolve) => setTimeout(resolve, 25));

@@ -291,6 +291,7 @@ describe('BotDatabase (node:sqlite)', () => {
       expect(migrated.getRiskConfig().maxConcurrentPositions).toBe(5);
       expect(migrated.getRiskConfig().maxSameDirectionPositions).toBe(3);
       expect(migrated.getRiskConfig().maxDailyLossPct).toBe(5);
+      expect(migrated.getRiskConfig().symbolCooldownMinutes).toBe(90);
 
       migrated.saveRiskConfig({ ...migrated.getRiskConfig(), maxSameDirectionPositions: 4 });
       migrated.close();

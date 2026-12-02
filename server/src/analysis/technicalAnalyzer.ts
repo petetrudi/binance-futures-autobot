@@ -373,20 +373,28 @@ export function analyzeMultiTimeframe(
   }
 
   // 5b. High-Probability Range Mean-Reversion & Parabolic Spike Exhaustion Setups
+  // Guardrail: never catch falling knives against an active 15m EMA stack below EMA 200 or bearish HTF trend
+  const bearishRibbon = ema9 < ema21 && ema21 < ema50;
+  const bullishRibbon = ema9 > ema21 && ema21 > ema50;
+
   const isBullishRangeBounce =
     regime === 'RANGING' &&
     bbBreakout === 'NONE' &&
     price <= bb.lower * 1.003 &&
-    (priceAction.bias === 'BULLISH' || rsi14 <= 34) &&
-    (lastCandle ? lastCandle.close >= lastCandle.open : true) &&
+    priceAction.bias === 'BULLISH' &&
+    trend4h !== 'BEARISH' &&
+    trend1h !== 'BEARISH' &&
+    (!bearishRibbon || ema50 >= ema200) &&
     (sr.nearestSupport === null || price >= sr.nearestSupport * 0.995);
 
   const isBearishRangeReject =
     regime === 'RANGING' &&
     bbBreakout === 'NONE' &&
     price >= bb.upper * 0.997 &&
-    (priceAction.bias === 'BEARISH' || rsi14 >= 66) &&
-    (lastCandle ? lastCandle.close <= lastCandle.open : true) &&
+    priceAction.bias === 'BEARISH' &&
+    trend4h !== 'BULLISH' &&
+    trend1h !== 'BULLISH' &&
+    (!bullishRibbon || ema50 <= ema200) &&
     (sr.nearestResistance === null || price <= sr.nearestResistance * 1.005);
 
   const isParabolicPumpFade =
@@ -398,6 +406,7 @@ export function analyzeMultiTimeframe(
 
   const isFlashDumpBounce =
     regime !== 'HIGH_VOLATILITY_CHOP' &&
+    !(trend4h === 'BEARISH' && trend1h === 'BEARISH' && (rsi14 > 20 || volRatio < 1.5)) &&
     rsi14 <= 30 &&
     price <= bb.middle &&
     (ema9 - price > safeAtr * 1.6 || (lastCandle !== undefined && ema9 - lastCandle.low > safeAtr * 2.5)) &&
