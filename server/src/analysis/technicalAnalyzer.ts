@@ -222,6 +222,69 @@ export function analyzeMultiTimeframe(
     reasons.push('Price trading below session VWAP');
   }
 
+  // 2b. EMA 200 Macro Trend, EMA 21 Dynamic Pullback & S/R Confluence
+  const lastCandle = candles15m.at(-1);
+  const safeAtr = Math.max(atr14, price * 0.004);
+
+  if (price > ema200 && ema50 > ema200) {
+    score += 8;
+    reasons.push('Price & EMA 50 aligned above EMA 200');
+  } else if (price < ema200 && ema50 < ema200) {
+    score -= 8;
+    reasons.push('Price & EMA 50 aligned below EMA 200');
+  }
+
+  if (
+    lastCandle &&
+    (trend1h === 'BULLISH' || trend4h === 'BULLISH') &&
+    price >= ema50 &&
+    Math.abs(price - ema21) <= safeAtr * 0.85 &&
+    lastCandle.close >= lastCandle.open
+  ) {
+    score += 6;
+    reasons.push('Bullish pullback bounce off EMA 21 dynamic support');
+  } else if (
+    lastCandle &&
+    (trend1h === 'BEARISH' || trend4h === 'BEARISH') &&
+    price <= ema50 &&
+    Math.abs(price - ema21) <= safeAtr * 0.85 &&
+    lastCandle.close <= lastCandle.open
+  ) {
+    score -= 6;
+    reasons.push('Bearish pullback rejection at EMA 21 dynamic resistance');
+  }
+
+  if (
+    lastCandle &&
+    sr.nearestSupport !== null &&
+    (lastCandle.low <= sr.nearestSupport * 1.004 ||
+      Math.abs(price - sr.nearestSupport) <= safeAtr * 0.6) &&
+    lastCandle.close > lastCandle.open &&
+    price > sr.nearestSupport
+  ) {
+    score += 8;
+    reasons.push('Confirmed bullish bounce off Support');
+  }
+  if (
+    lastCandle &&
+    sr.nearestResistance !== null &&
+    (lastCandle.high >= sr.nearestResistance * 0.996 ||
+      Math.abs(sr.nearestResistance - price) <= safeAtr * 0.6) &&
+    lastCandle.close < lastCandle.open &&
+    price < sr.nearestResistance
+  ) {
+    score -= 8;
+    reasons.push('Confirmed bearish rejection at Resistance');
+  }
+
+  if (regime === 'STRONG_TREND_UP' && price - ema9 > safeAtr * 2.5) {
+    score -= 8;
+    reasons.push('Overextended above EMA 9 — pullback risk');
+  } else if (regime === 'STRONG_TREND_DOWN' && ema9 - price > safeAtr * 2.5) {
+    score += 8;
+    reasons.push('Overextended below EMA 9 — snapback risk');
+  }
+
   // 3. Momentum: MACD (zero-line aware) + RSI (+/- 22)
   if (macdVal.histogram > 0 && macdVal.macdLine > macdVal.signalLine && macdVal.macdLine >= 0) {
     score += 12;

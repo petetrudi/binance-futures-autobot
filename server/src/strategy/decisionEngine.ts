@@ -109,6 +109,38 @@ export function evaluateSignal({
     );
   }
 
+  // Support / Resistance Headroom Guard: avoid entering directly into nearby S/R unless high-volume breakout
+  const tp1Dist = Math.abs(plan.takeProfit1 - plan.entryPrice);
+  const minRoomRequired = Math.min(
+    tp1Dist * 0.45,
+    Math.max(technical.indicators15m.atr14 * 0.9, plan.entryPrice * 0.004),
+  );
+  const volRatio = technical.indicators15m.volumeRatio;
+  if (
+    rawSide === 'LONG' &&
+    technical.indicators15m.nearestResistance !== null &&
+    technical.indicators15m.nearestResistance > plan.entryPrice
+  ) {
+    const headroom = technical.indicators15m.nearestResistance - plan.entryPrice;
+    if (headroom < minRoomRequired && volRatio < 1.6) {
+      vetoReasons.push(
+        `Immediate Resistance at ${technical.indicators15m.nearestResistance.toFixed(4)} leaves insufficient room before TP1`,
+      );
+    }
+  }
+  if (
+    rawSide === 'SHORT' &&
+    technical.indicators15m.nearestSupport !== null &&
+    technical.indicators15m.nearestSupport < plan.entryPrice
+  ) {
+    const headroom = plan.entryPrice - technical.indicators15m.nearestSupport;
+    if (headroom < minRoomRequired && volRatio < 1.6) {
+      vetoReasons.push(
+        `Immediate Support at ${technical.indicators15m.nearestSupport.toFixed(4)} leaves insufficient room before TP1`,
+      );
+    }
+  }
+
   if (confidence < strategyConfig.minConfidence) {
     vetoReasons.push(
       `Confidence ${confidence}% below threshold ${strategyConfig.minConfidence}%`,

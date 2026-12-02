@@ -64,4 +64,29 @@ describe('Multi-timeframe technical analyzer', () => {
     expect(analysis.regime).toBe('STRONG_TREND_DOWN');
     expect(analysis.technicalScore).toBeLessThanOrEqual(-62);
   });
+
+  it('incorporates EMA 200 macro structure and flags sudden vertical spike chasing above EMA 9', () => {
+    const c15m = makeTrendCandles(220, 100, 0.35, 0.003, 15 * 60_000);
+    const c1h = makeTrendCandles(220, 100, 0.6, 0.003, 60 * 60_000);
+    const c4h = makeTrendCandles(220, 100, 1.1, 0.003, 4 * 60 * 60_000);
+
+    const trendAnalysis = analyzeMultiTimeframe('ETHUSDT', c15m, c1h, c4h, 0.0001);
+    expect(trendAnalysis.reasons.some((r) => r.includes('EMA 200'))).toBe(true);
+
+    // Append an extreme vertical spike candle far above EMA 9 (> 2.5 ATR)
+    const spiked15m = [...c15m];
+    const prev = spiked15m.at(-1)!;
+    spiked15m.push({
+      openTime: prev.closeTime + 1,
+      open: prev.close,
+      high: prev.close * 1.075,
+      low: prev.close,
+      close: prev.close * 1.07,
+      volume: 4500,
+      closeTime: prev.closeTime + 15 * 60_000,
+      quoteVolume: prev.close * 1.07 * 4500,
+    });
+    const spikedAnalysis = analyzeMultiTimeframe('ETHUSDT', spiked15m, c1h, c4h, 0.0001);
+    expect(spikedAnalysis.reasons.some((r) => r.toLowerCase().includes('overextended'))).toBe(true);
+  });
 });

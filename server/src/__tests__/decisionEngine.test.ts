@@ -181,4 +181,57 @@ describe('Decision fusion engine', () => {
     expect(signal.confidence).toBeGreaterThanOrEqual(65);
     expect(signal.action).toBe('SHORT');
   });
+
+  it('blocks LONG into immediate overhead Resistance and SHORT into immediate Support unless breaking out on high volume', () => {
+    const base = makeTechnical();
+
+    const blockedLong = evaluateSignal({
+      technical: makeTechnical({
+        indicators15m: {
+          ...base.indicators15m,
+          nearestResistance: 150.45,
+          volumeRatio: 1.1,
+        },
+      }),
+      newsContext: makeNews(),
+      btcChange1hPct: 0.3,
+      strategyConfig: DEFAULT_STRATEGY_CONFIG,
+    });
+    expect(blockedLong.action).toBe('HOLD');
+    expect(blockedLong.vetoReasons.some((r) => r.toLowerCase().includes('resistance'))).toBe(true);
+
+    const blockedShort = evaluateSignal({
+      technical: makeTechnical({
+        regime: 'STRONG_TREND_DOWN',
+        trend4h: 'BEARISH',
+        trend1h: 'BEARISH',
+        trend15m: 'BEARISH',
+        technicalScore: -76,
+        indicators15m: {
+          ...base.indicators15m,
+          nearestSupport: 149.6,
+          volumeRatio: 1.05,
+        },
+      }),
+      newsContext: makeNews({ newsScore: -45, dominantSentiment: 'BEARISH' }),
+      btcChange1hPct: -0.3,
+      strategyConfig: DEFAULT_STRATEGY_CONFIG,
+    });
+    expect(blockedShort.action).toBe('HOLD');
+    expect(blockedShort.vetoReasons.some((r) => r.toLowerCase().includes('support'))).toBe(true);
+
+    const breakoutLong = evaluateSignal({
+      technical: makeTechnical({
+        indicators15m: {
+          ...base.indicators15m,
+          nearestResistance: 150.45,
+          volumeRatio: 1.75,
+        },
+      }),
+      newsContext: makeNews(),
+      btcChange1hPct: 0.3,
+      strategyConfig: DEFAULT_STRATEGY_CONFIG,
+    });
+    expect(breakoutLong.action).toBe('LONG');
+  });
 });
