@@ -773,10 +773,34 @@ export class BotOrchestrator extends EventEmitter {
     }
   }
 
-  startAutoTrading(): BotStatus {
+  async startAutoTrading(): Promise<BotStatus> {
+    try {
+      const openPositions = this.db.getOpenPositions(this.mode);
+      const account = await this.broker.getAccountSummary(openPositions, this.riskConfig);
+      if (account.circuitBreakerTripped) {
+        const today = new Date().toISOString().slice(0, 10);
+        if (this.mode === 'PAPER') {
+          this.db.updatePaperAccount(account.walletBalance, account.totalEquity, today);
+        } else {
+          this.db.saveExchangeDayAnchor(this.mode, {
+            dayKey: today,
+            equity: account.totalEquity,
+          });
+        }
+        this.log(
+          'INFO',
+          'Control',
+          `Daily Loss Guard anchor reset to ${account.totalEquity.toFixed(2)} USDT on manual resume`,
+        );
+      }
+    } catch {
+      // Non-fatal: continue starting even if exchange balance fetch temporarily fails
+    }
     this.killSwitchActive = false;
     this.running = true;
     this.log('SUCCESS', 'Control', 'Autonomous trading STARTED');
+    this.emitSnapshotUpdate();
+    void this.runScannerCycle();
     return this.getBotStatus();
   }
 

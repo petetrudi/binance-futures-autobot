@@ -350,7 +350,7 @@ export class BotDatabase {
       this.setSetting('migrated_sl_cooldown_90', true);
     }
 
-    const migratedCleanNews = this.getSetting<boolean>('migrated_clean_news_v1', false);
+    const migratedCleanNews = this.getSetting<boolean>('migrated_clean_news_v2', false);
     if (!migratedCleanNews) {
       const lexiconRows = this.db
         .prepare(
@@ -387,7 +387,7 @@ export class BotDatabase {
           }
         }
       }
-      this.setSetting('migrated_clean_news_v1', true);
+      this.setSetting('migrated_clean_news_v2', true);
     }
 
     const existingPaper = this.db

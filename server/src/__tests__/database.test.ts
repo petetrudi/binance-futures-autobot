@@ -246,9 +246,9 @@ describe('BotDatabase (node:sqlite)', () => {
       )
       .run(
         'n-falsebs', 'h-bs', 'CoinTelegraph',
-        'French bank’s $133M hack tops November crypto-linked thefts: PeckShield',
-        'https://example.com/bs', now, '["MARKET"]', 'BEARISH', -80, 'CRITICAL', 1,
-        'CRITICAL RISK: French bank', 'LEXICON', now,
+        'EXCLUSIVE: How THORChain reopened Ether trading after the $1.5B Bybit hack',
+        'https://example.com/bs', now, '["ETHUSDT","MARKET"]', 'BEARISH', -80, 'CRITICAL', 1,
+        'CRITICAL RISK: THORChain', 'LEXICON', now,
       );
     raw
       .prepare(

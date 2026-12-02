@@ -138,8 +138,14 @@ export function createApiRouter(
     }
   });
 
-  router.post('/bot/start', (_req: Request, res: Response) => {
-    res.json({ status: orchestrator.startAutoTrading() });
+  router.post('/bot/start', async (_req: Request, res: Response) => {
+    try {
+      res.json({ status: await orchestrator.startAutoTrading() });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to start autonomous trading',
+      });
+    }
   });
 
   router.post('/bot/pause', (_req: Request, res: Response) => {

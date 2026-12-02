@@ -80,6 +80,12 @@ describe('News fetcher and sentiment intelligence', () => {
     );
     expect(serviceRestored.isBlackSwan).toBe(false);
 
+    const reopenedStory = analyzeArticleLexicon(
+      'EXCLUSIVE: How THORChain reopened Ether trading after the $1.5B Bybit hack',
+      'Protocol restored ETH swaps following an earlier exchange exploit.',
+    );
+    expect(reopenedStory.isBlackSwan).toBe(false);
+
     const activeHack = analyzeArticleLexicon(
       'Bybit suffers $1.4B exploit; emergency halt on withdrawals',
       'Suspicious outflows prompt immediate withdrawal freeze.',

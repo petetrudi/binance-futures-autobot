@@ -34,7 +34,7 @@ const RETROSPECTIVE_OR_LEGAL_PATTERN =
   /\b(tops?\s+(?:january|february|march|april|may|june|july|august|september|october|november|december|\d{4})|(?:monthly|quarterly|annual|yearly)\s+(?:report|roundup|summary|thefts?|hacks?|losses)|(?:january|february|march|april|may|june|july|august|september|october|november|december)\s+(?:crypto[\s-]*)?(?:thefts?|hacks?|exploits?|losses)|roundup|recap|retrospective|post[\s-]?mortem|judge|court|sentenc(?:e|ed|ing)|pleads?\s+guilty|settlement|restitution|reimburse(?:d|ment)?|compensat(?:e|ion)|deadline\s+to\s+return)\b/i;
 
 const SERVICE_RESTORED_PATTERN =
-  /\b(restores?|resum(?:es?|ed|ing)|reopens?)\b[\s\S]{0,60}\b(trading|services|withdrawals|deposits|operations)\b/i;
+  /\b(restor(?:es?|ed|ing)|resum(?:es?|ed|ing)|reopen(?:s|ed|ing)?)\b[\s\S]{0,60}\b(trading|services|withdrawals|deposits|operations|swaps)\b/i;
 
 const BULLISH_WEIGHTS: Array<[RegExp, number]> = [
   [/\betf\s+approv(?:ed|al)\b/i, 35],
