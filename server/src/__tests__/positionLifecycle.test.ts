@@ -174,6 +174,34 @@ describe('Position lifecycle 3-TP state machine', () => {
     if (decision.type !== 'UPDATE_TRAILING_SL') throw new Error('Expected UPDATE_TRAILING_SL');
     // peak = 2105, trail = 1.2 * 20 = 24 => new SL = 2081 (> TP1 2040)
     expect(decision.newStopLoss).toBeCloseTo(2081, 2);
+    expect(decision.activateTrailing).toBe(true);
+  });
+
+  it('locks stop-loss at early break-even (+0.55R) before TP1 without prematurely activating trailing', () => {
+    const pos = makePosition(); // entry 2000, SL 1960 (risk = 40), TP1 2040
+    const earlyLock = evaluatePositionTick(
+      pos,
+      2024, // +0.60R move
+      20,
+      NEUTRAL_NEWS,
+      1_050_000,
+      DEFAULT_STRATEGY_CONFIG,
+    );
+    expect(earlyLock.type).toBe('UPDATE_TRAILING_SL');
+    if (earlyLock.type !== 'UPDATE_TRAILING_SL') throw new Error('Expected UPDATE_TRAILING_SL');
+    expect(earlyLock.activateTrailing).toBe(false);
+    expect(earlyLock.newStopLoss).toBeGreaterThan(pos.entryPrice);
+
+    // Once SL is locked at break-even, subsequent pre-TP1 ticks should HOLD cleanly without looping
+    const afterLock = evaluatePositionTick(
+      { ...pos, stopLoss: earlyLock.newStopLoss, peakPrice: earlyLock.updatedPeakPrice },
+      2028,
+      20,
+      NEUTRAL_NEWS,
+      1_060_000,
+      DEFAULT_STRATEGY_CONFIG,
+    );
+    expect(afterLock.type).toBe('HOLD');
   });
 
   it('triggers CLOSE_SL when stop-loss is breached', () => {

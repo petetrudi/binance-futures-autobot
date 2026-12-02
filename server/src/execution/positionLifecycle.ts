@@ -29,7 +29,13 @@ export type LifecycleDecision =
       activateTrailing: true;
       reason: string;
     }
-  | { type: 'UPDATE_TRAILING_SL'; newStopLoss: number; updatedPeakPrice: number; reason: string }
+  | {
+      type: 'UPDATE_TRAILING_SL';
+      newStopLoss: number;
+      updatedPeakPrice: number;
+      activateTrailing: boolean;
+      reason: string;
+    }
   | { type: 'EMERGENCY_CLOSE'; triggerPrice: number; reason: string }
   | { type: 'CLOSE_TIME_EXIT'; triggerPrice: number; reason: string };
 
@@ -187,6 +193,34 @@ export function evaluatePositionTick(
     }
   }
 
+  // 4b. Early Break-Even Lock: protect entry + fees once price travels >= 0.55R before TP1
+  if (!position.tp1Hit && !position.trailingActive) {
+    const initialRisk =
+      Math.abs(position.takeProfit1 - position.entryPrice) /
+      Math.max(strategyConfig.tp1RiskReward, 0.1);
+    const favorableMove = isLong
+      ? peakPrice - position.entryPrice
+      : position.entryPrice - peakPrice;
+    if (initialRisk > 0 && favorableMove >= initialRisk * 0.55) {
+      const beBuffer = 0.0012;
+      const candidateBeSl = isLong
+        ? position.entryPrice * (1 + beBuffer)
+        : position.entryPrice * (1 - beBuffer);
+      const needsBeLock = isLong
+        ? position.stopLoss < position.entryPrice * 1.0004
+        : position.stopLoss > position.entryPrice * 0.9996;
+      if (needsBeLock) {
+        return {
+          type: 'UPDATE_TRAILING_SL',
+          newStopLoss: candidateBeSl,
+          updatedPeakPrice: peakPrice,
+          activateTrailing: false,
+          reason: `Early break-even lock at +0.55R (${candidateBeSl.toFixed(4)})`,
+        };
+      }
+    }
+  }
+
   // 5. Partial Take Profit 2 (default 30% initial + SL locked at TP1 + activate ATR trailing)
   if (!position.tp2Hit) {
     const tp2Hit = isLong ? markPrice >= position.takeProfit2 : markPrice <= position.takeProfit2;
@@ -222,6 +256,7 @@ export function evaluatePositionTick(
         type: 'UPDATE_TRAILING_SL',
         newStopLoss: candidateSl,
         updatedPeakPrice: peakPrice,
+        activateTrailing: true,
         reason: `Trailing SL ratcheted to ${candidateSl.toFixed(4)}`,
       };
     }

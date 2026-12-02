@@ -661,12 +661,21 @@ export class BotOrchestrator extends EventEmitter {
           ]);
           this.emitSnapshotUpdate();
         } else if (decision.type === 'UPDATE_TRAILING_SL') {
-          await this.broker.updateStopLoss(
+          const updated = await this.broker.updateStopLoss(
             { ...pos, markPrice, unrealizedPnl: computeUnrealizedPnl(pos, markPrice) },
             decision.newStopLoss,
             decision.updatedPeakPrice,
             filter,
+            decision.activateTrailing,
           );
+          if (!decision.activateTrailing) {
+            this.log(
+              'INFO',
+              'Position',
+              `Early break-even locked on ${pos.symbol}: SL moved to ${updated.stopLoss}`,
+            );
+            this.emitSnapshotUpdate();
+          }
         } else if (decision.type === 'CLOSE_SL') {
           await this.closePositionInternal(
             pos,

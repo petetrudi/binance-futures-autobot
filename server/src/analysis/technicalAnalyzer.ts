@@ -372,8 +372,51 @@ export function analyzeMultiTimeframe(
     reasons.push(`Negative funding short squeeze skew (${(fundingRate * 100).toFixed(3)}%)`);
   }
 
-  // Dampen trend score in ranging or choppy regimes unless backed by a high-volume Bollinger Squeeze breakout
-  if (regime === 'RANGING' || regime === 'HIGH_VOLATILITY_CHOP') {
+  // 5b. High-Probability Range Mean-Reversion & Parabolic Spike Exhaustion Setups
+  const isBullishRangeBounce =
+    regime === 'RANGING' &&
+    bbBreakout === 'NONE' &&
+    price <= bb.lower * 1.003 &&
+    (priceAction.bias === 'BULLISH' || rsi14 <= 34) &&
+    (lastCandle ? lastCandle.close >= lastCandle.open : true) &&
+    (sr.nearestSupport === null || price >= sr.nearestSupport * 0.995);
+
+  const isBearishRangeReject =
+    regime === 'RANGING' &&
+    bbBreakout === 'NONE' &&
+    price >= bb.upper * 0.997 &&
+    (priceAction.bias === 'BEARISH' || rsi14 >= 66) &&
+    (lastCandle ? lastCandle.close <= lastCandle.open : true) &&
+    (sr.nearestResistance === null || price <= sr.nearestResistance * 1.005);
+
+  const isParabolicPumpFade =
+    regime !== 'HIGH_VOLATILITY_CHOP' &&
+    rsi14 >= 70 &&
+    price >= bb.middle &&
+    (price - ema9 > safeAtr * 1.6 || (lastCandle !== undefined && lastCandle.high - ema9 > safeAtr * 2.5)) &&
+    (priceAction.bias === 'BEARISH' || rsiDiv === 'BEARISH');
+
+  const isFlashDumpBounce =
+    regime !== 'HIGH_VOLATILITY_CHOP' &&
+    rsi14 <= 30 &&
+    price <= bb.middle &&
+    (ema9 - price > safeAtr * 1.6 || (lastCandle !== undefined && ema9 - lastCandle.low > safeAtr * 2.5)) &&
+    (priceAction.bias === 'BULLISH' || rsiDiv === 'BULLISH');
+
+  if (isBullishRangeBounce) {
+    score = Math.max(score, 68);
+    reasons.push('Range mean-reversion bounce at Lower Bollinger Band');
+  } else if (isBearishRangeReject) {
+    score = Math.min(score, -68);
+    reasons.push('Range mean-reversion rejection at Upper Bollinger Band');
+  } else if (isParabolicPumpFade) {
+    score = Math.min(score, -68);
+    reasons.push('Parabolic spike exhaustion — bearish rejection scalp setup');
+  } else if (isFlashDumpBounce) {
+    score = Math.max(score, 68);
+    reasons.push('Flash-dump exhaustion — bullish bounce scalp setup');
+  } else if (regime === 'RANGING' || regime === 'HIGH_VOLATILITY_CHOP') {
+    // Dampen trend score in ranging or choppy regimes unless backed by a high-volume Bollinger Squeeze breakout
     score *= bbBreakout !== 'NONE' ? 0.75 : 0.45;
   }
 

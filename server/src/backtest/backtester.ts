@@ -143,7 +143,7 @@ export function runHistoricalBacktest({
           } else if (decision.type === 'UPDATE_TRAILING_SL') {
             activePos.peakPrice = decision.updatedPeakPrice;
             activePos.stopLoss = roundToStep(decision.newStopLoss, tickSize, 'round');
-            activePos.trailingActive = true;
+            if (decision.activateTrailing) activePos.trailingActive = true;
             break;
           } else if (decision.type === 'PARTIAL_TP1' || decision.type === 'PARTIAL_TP2') {
             const stage = decision.type === 'PARTIAL_TP1' ? 'TP1' : 'TP2';

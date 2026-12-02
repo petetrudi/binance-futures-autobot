@@ -51,6 +51,7 @@ export interface ExecutionBroker {
     newStopLoss: number,
     newPeakPrice: number,
     filter: SymbolFilter,
+    activateTrailing?: boolean,
   ): Promise<Position>;
   closePosition(
     position: Position,
@@ -324,12 +325,13 @@ export class PaperBroker implements ExecutionBroker {
     newStopLoss: number,
     newPeakPrice: number,
     filter: SymbolFilter,
+    activateTrailing = true,
   ): Promise<Position> {
     const updated: Position = {
       ...position,
       stopLoss: formatPrice(newStopLoss, filter),
       peakPrice: newPeakPrice,
-      trailingActive: true,
+      trailingActive: position.trailingActive || activateTrailing,
     };
     this.db.upsertPosition(updated);
     return updated;
@@ -722,6 +724,7 @@ export class BinanceFuturesBroker implements ExecutionBroker {
     newStopLoss: number,
     newPeakPrice: number,
     filter: SymbolFilter,
+    activateTrailing = true,
   ): Promise<Position> {
     const now = Date.now();
     const closeSide = position.side === 'LONG' ? 'SELL' : 'BUY';
@@ -743,7 +746,7 @@ export class BinanceFuturesBroker implements ExecutionBroker {
       ...position,
       stopLoss: formattedSl,
       peakPrice: newPeakPrice,
-      trailingActive: true,
+      trailingActive: position.trailingActive || activateTrailing,
       slOrderId: newSlOrderId,
     };
     this.db.upsertPosition(updated);

@@ -113,4 +113,88 @@ describe('Multi-timeframe technical analyzer', () => {
     expect(analysis.reasons.some((r) => r.toLowerCase().includes('bollinger squeeze'))).toBe(true);
     expect(analysis.technicalScore).toBeGreaterThan(25);
   });
+
+  it('detects parabolic spike exhaustion fade setups when extreme pump prints bearish rejection', () => {
+    const c15m = makeTrendCandles(220, 100, 0.35, 0.003, 15 * 60_000);
+    const c1h = makeTrendCandles(220, 100, 0.6, 0.003, 60 * 60_000);
+    const c4h = makeTrendCandles(220, 100, 1.1, 0.003, 4 * 60 * 60_000);
+
+    const p1 = c15m.at(-1)!;
+    const pumpCandle = {
+      openTime: p1.closeTime + 1,
+      open: p1.close,
+      high: p1.close * 1.06,
+      low: p1.close,
+      close: p1.close * 1.055,
+      volume: 4_000,
+      closeTime: p1.closeTime + 15 * 60_000,
+      quoteVolume: p1.close * 1.055 * 4_000,
+    };
+    const rejectionPin = {
+      openTime: pumpCandle.closeTime + 1,
+      open: pumpCandle.close,
+      high: pumpCandle.close * 1.045,
+      low: pumpCandle.close * 0.996,
+      close: pumpCandle.close * 0.997,
+      volume: 3_600,
+      closeTime: pumpCandle.closeTime + 15 * 60_000,
+      quoteVolume: pumpCandle.close * 0.997 * 3_600,
+    };
+
+    const fadeAnalysis = analyzeMultiTimeframe(
+      'IRYSUSDT',
+      [...c15m, pumpCandle, rejectionPin],
+      c1h,
+      c4h,
+      0.0002,
+    );
+    expect(fadeAnalysis.reasons.some((r) => r.toLowerCase().includes('exhaustion'))).toBe(true);
+    expect(fadeAnalysis.technicalScore).toBeLessThanOrEqual(-65);
+  });
+
+  it('detects high-probability ranging mean-reversion bounces at Lower Bollinger Band', () => {
+    const base15m = makeChopCandles(80, 100, 0.004, 15 * 60_000);
+    const flat1h = makeChopCandles(80, 100, 0.003, 60 * 60_000);
+    const flat4h = makeChopCandles(80, 100, 0.003, 4 * 60 * 60_000);
+
+    // Sharp multi-bar flush into Lower BB followed by bullish rejection wick bounce
+    let t = base15m.at(-1)!.closeTime + 1;
+    let p = base15m.at(-1)!.close;
+    const flush = [-1.1, -1.2, -1.1, -1.0, -0.9].map((delta) => {
+      const c = {
+        openTime: t,
+        open: p,
+        high: p + 0.1,
+        low: p + delta - 0.15,
+        close: p + delta,
+        volume: 1_100,
+        closeTime: t + 15 * 60_000 - 1,
+        quoteVolume: (p + delta) * 1_100,
+      };
+      t += 15 * 60_000;
+      p = c.close;
+      return c;
+    });
+    const bouncePin = {
+      openTime: t,
+      open: p + 0.05,
+      high: p + 0.35,
+      low: p - 1.4,
+      close: p + 0.3,
+      volume: 1_250,
+      closeTime: t + 15 * 60_000 - 1,
+      quoteVolume: (p + 0.3) * 1_250,
+    };
+
+    const rangeAnalysis = analyzeMultiTimeframe(
+      'XRPUSDT',
+      [...base15m, ...flush, bouncePin],
+      flat1h,
+      flat4h,
+      0.0,
+    );
+    expect(rangeAnalysis.regime).toBe('RANGING');
+    expect(rangeAnalysis.reasons.some((r) => r.toLowerCase().includes('mean-reversion'))).toBe(true);
+    expect(rangeAnalysis.technicalScore).toBeGreaterThanOrEqual(65);
+  });
 });
