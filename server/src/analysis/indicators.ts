@@ -41,9 +41,14 @@ export function ema(values: number[], period: number): number {
   return series.at(-1) ?? 0;
 }
 
-export function rsi(values: number[], period = 14): number {
-  if (values.length <= period) return 50;
+/**
+ * Computes full Wilder RSI series aligned with input array indices (padding initial bars with 50).
+ */
+export function rsiSeries(values: number[], period = 14): number[] {
+  if (values.length === 0) return [];
+  if (values.length <= period) return values.map(() => 50);
 
+  const result = new Array<number>(values.length).fill(50);
   let gainSum = 0;
   let lossSum = 0;
   for (let i = 1; i <= period; i++) {
@@ -54,6 +59,7 @@ export function rsi(values: number[], period = 14): number {
 
   let avgGain = gainSum / period;
   let avgLoss = lossSum / period;
+  result[period] = avgLoss === 0 ? (avgGain === 0 ? 50 : 100) : 100 - 100 / (1 + avgGain / avgLoss);
 
   for (let i = period + 1; i < values.length; i++) {
     const diff = values[i] - values[i - 1];
@@ -61,11 +67,14 @@ export function rsi(values: number[], period = 14): number {
     const loss = diff < 0 ? -diff : 0;
     avgGain = (avgGain * (period - 1) + gain) / period;
     avgLoss = (avgLoss * (period - 1) + loss) / period;
+    result[i] = avgLoss === 0 ? (avgGain === 0 ? 50 : 100) : 100 - 100 / (1 + avgGain / avgLoss);
   }
 
-  if (avgLoss === 0) return avgGain === 0 ? 50 : 100;
-  const rs = avgGain / avgLoss;
-  return 100 - 100 / (1 + rs);
+  return result;
+}
+
+export function rsi(values: number[], period = 14): number {
+  return rsiSeries(values, period).at(-1) ?? 50;
 }
 
 export function macd(
@@ -264,4 +273,178 @@ export function detectSupportResistance(
     nearestSupport: below.length > 0 ? Math.max(...below) : null,
     nearestResistance: above.length > 0 ? Math.min(...above) : null,
   };
+}
+
+/**
+ * Detects a Bollinger Bands squeeze breakout backed by above-average volume expansion.
+ */
+export function detectBollingerSqueezeBreakout(
+  candles: Candle[],
+  period = 20,
+  stdMult = 2,
+): 'BULLISH' | 'BEARISH' | 'NONE' {
+  if (candles.length < period + 12) return 'NONE';
+  if (volumeRatio(candles, 20) < 1.35) return 'NONE';
+
+  const closes = candles.map((c) => c.close);
+  const priorEnd = closes.length - 1;
+  const priorCloses = closes.slice(0, priorEnd);
+  const priorBand = bollingerBands(priorCloses, period, stdMult);
+  if (priorBand.middle <= 0) return 'NONE';
+
+  let minPriorWidth = Number.POSITIVE_INFINITY;
+  let widthSum = 0;
+  let widthCount = 0;
+  const startIdx = Math.max(period, priorEnd - 12);
+  for (let i = startIdx; i < priorEnd; i++) {
+    const bb = bollingerBands(closes.slice(0, i + 1), period, stdMult);
+    if (bb.middle <= 0) continue;
+    const width = (bb.upper - bb.lower) / bb.middle;
+    minPriorWidth = Math.min(minPriorWidth, width);
+    widthSum += width;
+    widthCount += 1;
+  }
+
+  const avgWidth = widthCount > 0 ? widthSum / widthCount : minPriorWidth;
+  const wasSqueezed = minPriorWidth < 0.045 || (avgWidth > 0 && minPriorWidth <= avgWidth * 0.72);
+  if (!wasSqueezed) return 'NONE';
+
+  const latestClose = closes.at(-1)!;
+  if (latestClose > priorBand.upper) return 'BULLISH';
+  if (latestClose < priorBand.lower) return 'BEARISH';
+  return 'NONE';
+}
+
+/**
+ * Detects classical swing-based RSI divergence on recent closed candles.
+ */
+export function detectRsiDivergence(
+  candles: Candle[],
+  period = 14,
+  lookback = 45,
+): 'BULLISH' | 'BEARISH' | 'NONE' {
+  const window = candles.slice(-Math.max(lookback, period + 20));
+  if (window.length < period + 12) return 'NONE';
+
+  const rsis = rsiSeries(
+    window.map((c) => c.close),
+    period,
+  );
+  const swingLows: number[] = [];
+  const swingHighs: number[] = [];
+
+  for (let i = period + 1; i <= window.length - 2; i++) {
+    const cur = window[i];
+    const prev1 = window[i - 1];
+    const prev2 = window[i - 2];
+    const next1 = window[i + 1];
+    const next2 = i + 2 < window.length ? window[i + 2] : next1;
+
+    if (cur.low <= prev1.low && cur.low <= prev2.low && cur.low <= next1.low && cur.low <= next2.low) {
+      swingLows.push(i);
+    }
+    if (cur.high >= prev1.high && cur.high >= prev2.high && cur.high >= next1.high && cur.high >= next2.high) {
+      swingHighs.push(i);
+    }
+  }
+
+  if (swingLows.length >= 2) {
+    const prevIdx = swingLows.at(-2)!;
+    const currIdx = swingLows.at(-1)!;
+    if (
+      currIdx - prevIdx >= 5 &&
+      currIdx >= window.length - 10 &&
+      window[currIdx].low < window[prevIdx].low * 0.999 &&
+      rsis[currIdx] > rsis[prevIdx] + 3 &&
+      rsis[prevIdx] < 45
+    ) {
+      return 'BULLISH';
+    }
+  }
+
+  if (swingHighs.length >= 2) {
+    const prevIdx = swingHighs.at(-2)!;
+    const currIdx = swingHighs.at(-1)!;
+    if (
+      currIdx - prevIdx >= 5 &&
+      currIdx >= window.length - 10 &&
+      window[currIdx].high > window[prevIdx].high * 1.001 &&
+      rsis[currIdx] < rsis[prevIdx] - 3 &&
+      rsis[prevIdx] > 55
+    ) {
+      return 'BEARISH';
+    }
+  }
+
+  return 'NONE';
+}
+
+/**
+ * Detects liquidity-sweep pin bars and engulfing candles on the latest closed bars.
+ */
+export function detectPriceActionPattern(
+  candles: Candle[],
+  sr: { nearestSupport: number | null; nearestResistance: number | null },
+): { bias: 'BULLISH' | 'BEARISH' | 'NONE'; label: string | null } {
+  if (candles.length < 2) return { bias: 'NONE', label: null };
+  const prev = candles.at(-2)!;
+  const curr = candles.at(-1)!;
+  const range = curr.high - curr.low;
+  if (range <= 0) return { bias: 'NONE', label: null };
+
+  const body = Math.abs(curr.close - curr.open);
+  const lowerWick = Math.min(curr.open, curr.close) - curr.low;
+  const upperWick = curr.high - Math.max(curr.open, curr.close);
+
+  if (
+    lowerWick >= range * 0.55 &&
+    lowerWick >= body * 2 &&
+    upperWick <= range * 0.22 &&
+    curr.close >= curr.low + range * 0.65
+  ) {
+    const sweptLiquidity =
+      curr.low < prev.low || (sr.nearestSupport !== null && curr.low <= sr.nearestSupport * 1.003);
+    return {
+      bias: 'BULLISH',
+      label: sweptLiquidity ? 'Bullish liquidity sweep & rejection wick' : 'Bullish pin bar rejection',
+    };
+  }
+
+  if (
+    upperWick >= range * 0.55 &&
+    upperWick >= body * 2 &&
+    lowerWick <= range * 0.22 &&
+    curr.close <= curr.high - range * 0.65
+  ) {
+    const sweptLiquidity =
+      curr.high > prev.high ||
+      (sr.nearestResistance !== null && curr.high >= sr.nearestResistance * 0.997);
+    return {
+      bias: 'BEARISH',
+      label: sweptLiquidity ? 'Bearish liquidity sweep & rejection wick' : 'Bearish pin bar rejection',
+    };
+  }
+
+  const prevBody = Math.abs(prev.close - prev.open);
+  if (
+    prev.close < prev.open &&
+    curr.close > curr.open &&
+    curr.open <= prev.close * 1.001 &&
+    curr.close > prev.open &&
+    body > prevBody * 1.1
+  ) {
+    return { bias: 'BULLISH', label: 'Bullish engulfing candle' };
+  }
+
+  if (
+    prev.close > prev.open &&
+    curr.close < curr.open &&
+    curr.open >= prev.close * 0.999 &&
+    curr.close < prev.open &&
+    body > prevBody * 1.1
+  ) {
+    return { bias: 'BEARISH', label: 'Bearish engulfing candle' };
+  }
+
+  return { bias: 'NONE', label: null };
 }

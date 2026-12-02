@@ -89,4 +89,28 @@ describe('Multi-timeframe technical analyzer', () => {
     const spikedAnalysis = analyzeMultiTimeframe('ETHUSDT', spiked15m, c1h, c4h, 0.0001);
     expect(spikedAnalysis.reasons.some((r) => r.toLowerCase().includes('overextended'))).toBe(true);
   });
+
+  it('scores Bollinger Squeeze volume breakout setups constructively in technicalAnalyzer', () => {
+    const squeeze15m = makeChopCandles(60, 100, 0.002, 15 * 60_000);
+    const last = squeeze15m.at(-1)!;
+    const breakout15m = [
+      ...squeeze15m,
+      {
+        openTime: last.closeTime + 1,
+        open: last.close,
+        high: 103.8,
+        low: last.close,
+        close: 103.5,
+        volume: 2_800,
+        closeTime: last.closeTime + 15 * 60_000,
+        quoteVolume: 103.5 * 2_800,
+      },
+    ];
+    const flat1h = makeChopCandles(60, 100, 0.002, 60 * 60_000);
+    const flat4h = makeChopCandles(60, 100, 0.002, 4 * 60 * 60_000);
+
+    const analysis = analyzeMultiTimeframe('SOLUSDT', breakout15m, flat1h, flat4h, 0.0001);
+    expect(analysis.reasons.some((r) => r.toLowerCase().includes('bollinger squeeze'))).toBe(true);
+    expect(analysis.technicalScore).toBeGreaterThan(25);
+  });
 });

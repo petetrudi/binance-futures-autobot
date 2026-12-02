@@ -12,6 +12,9 @@ import {
   adx,
   atr,
   bollingerBands,
+  detectBollingerSqueezeBreakout,
+  detectPriceActionPattern,
+  detectRsiDivergence,
   detectSupportResistance,
   ema,
   macd,
@@ -285,6 +288,34 @@ export function analyzeMultiTimeframe(
     reasons.push('Overextended below EMA 9 — snapback risk');
   }
 
+  // 2c. Volatility Breakout, Divergence & Candlestick Price Action Confluence
+  const bbBreakout = detectBollingerSqueezeBreakout(candles15m, 20, 2);
+  if (bbBreakout === 'BULLISH') {
+    score += 12;
+    reasons.push('Bollinger Squeeze bullish breakout with volume');
+  } else if (bbBreakout === 'BEARISH') {
+    score -= 12;
+    reasons.push('Bollinger Squeeze bearish breakdown with volume');
+  }
+
+  const rsiDiv = detectRsiDivergence(candles15m, 14, 45);
+  if (rsiDiv === 'BULLISH') {
+    score += 10;
+    reasons.push('Bullish RSI divergence (momentum recovery)');
+  } else if (rsiDiv === 'BEARISH') {
+    score -= 10;
+    reasons.push('Bearish RSI divergence (momentum exhaustion)');
+  }
+
+  const priceAction = detectPriceActionPattern(candles15m, sr);
+  if (priceAction.bias === 'BULLISH' && priceAction.label) {
+    score += 8;
+    reasons.push(priceAction.label);
+  } else if (priceAction.bias === 'BEARISH' && priceAction.label) {
+    score -= 8;
+    reasons.push(priceAction.label);
+  }
+
   // 3. Momentum: MACD (zero-line aware) + RSI (+/- 22)
   if (macdVal.histogram > 0 && macdVal.macdLine > macdVal.signalLine && macdVal.macdLine >= 0) {
     score += 12;
@@ -341,9 +372,9 @@ export function analyzeMultiTimeframe(
     reasons.push(`Negative funding short squeeze skew (${(fundingRate * 100).toFixed(3)}%)`);
   }
 
-  // Dampen trend score in ranging or choppy regimes to prevent whipsaw entries
+  // Dampen trend score in ranging or choppy regimes unless backed by a high-volume Bollinger Squeeze breakout
   if (regime === 'RANGING' || regime === 'HIGH_VOLATILITY_CHOP') {
-    score *= 0.45;
+    score *= bbBreakout !== 'NONE' ? 0.75 : 0.45;
   }
 
   const technicalScore = clamp(Math.round(score), -100, 100);
