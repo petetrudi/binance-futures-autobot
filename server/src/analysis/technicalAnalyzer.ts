@@ -191,15 +191,27 @@ export function analyzeMultiTimeframe(
 
   if (trend4h === trend1h && trend4h !== 'NEUTRAL') {
     reasons.push(`4H & 1H trends aligned ${trend4h}`);
+  } else if (regime === 'STRONG_TREND_UP' && trend15m === 'BULLISH' && trend4h === 'NEUTRAL') {
+    score += 10;
+    reasons.push('1H & 15m uptrend impulse leading 4H');
+  } else if (regime === 'STRONG_TREND_DOWN' && trend15m === 'BEARISH' && trend4h === 'NEUTRAL') {
+    score -= 10;
+    reasons.push('1H & 15m downtrend impulse leading 4H');
   }
 
   // 2. 15m EMA Ribbon & VWAP Structure (+/- 28)
   if (ema9 > ema21 && ema21 > ema50) {
     score += 18;
     reasons.push('15m EMA 9 > 21 > 50 bullish stack');
+  } else if ((price > ema21 && ema21 > ema50) || (trend15m === 'BULLISH' && ema9 > ema21)) {
+    score += 10;
+    reasons.push('15m bullish EMA structure intact');
   } else if (ema9 < ema21 && ema21 < ema50) {
     score -= 18;
     reasons.push('15m EMA 9 < 21 < 50 bearish stack');
+  } else if ((price < ema21 && ema21 < ema50) || (trend15m === 'BEARISH' && ema9 < ema21)) {
+    score -= 10;
+    reasons.push('15m bearish EMA structure intact');
   }
 
   if (price > vwapVal) {
@@ -210,32 +222,47 @@ export function analyzeMultiTimeframe(
     reasons.push('Price trading below session VWAP');
   }
 
-  // 3. Momentum: MACD + RSI (+/- 22)
-  if (macdVal.histogram > 0 && macdVal.macdLine > macdVal.signalLine) {
+  // 3. Momentum: MACD (zero-line aware) + RSI (+/- 22)
+  if (macdVal.histogram > 0 && macdVal.macdLine > macdVal.signalLine && macdVal.macdLine >= 0) {
     score += 12;
-  } else if (macdVal.histogram < 0 && macdVal.macdLine < macdVal.signalLine) {
+  } else if (macdVal.macdLine > 0 && (macdVal.macdLine > macdVal.signalLine || regime === 'STRONG_TREND_UP')) {
+    score += 6;
+  } else if (macdVal.histogram < 0 && macdVal.macdLine < macdVal.signalLine && macdVal.macdLine <= 0) {
     score -= 12;
+  } else if (macdVal.macdLine < 0 && (macdVal.macdLine < macdVal.signalLine || regime === 'STRONG_TREND_DOWN')) {
+    score -= 6;
+  } else if (macdVal.histogram > 0 && macdVal.macdLine > macdVal.signalLine) {
+    score += 4;
+  } else if (macdVal.histogram < 0 && macdVal.macdLine < macdVal.signalLine) {
+    score -= 4;
   }
 
   if (rsi14 >= 52 && rsi14 <= 72) {
     score += 10;
     reasons.push(`Healthy bullish RSI (${rsi14.toFixed(1)})`);
+  } else if (rsi14 > 72 && rsi14 <= 78) {
+    score += 6;
+    reasons.push(`Strong bullish momentum RSI (${rsi14.toFixed(1)})`);
   } else if (rsi14 <= 48 && rsi14 >= 28) {
     score -= 10;
     reasons.push(`Bearish momentum RSI (${rsi14.toFixed(1)})`);
+  } else if (rsi14 < 28 && rsi14 >= 22) {
+    score -= 6;
+    reasons.push(`Strong bearish momentum RSI (${rsi14.toFixed(1)})`);
   } else if (rsi14 > 78) {
-    score -= 8;
+    score += regime === 'STRONG_TREND_UP' ? 6 : -8;
     reasons.push(`RSI overbought risk (${rsi14.toFixed(1)})`);
   } else if (rsi14 < 22) {
-    score += 8;
+    score += regime === 'STRONG_TREND_DOWN' ? -6 : 8;
     reasons.push(`RSI oversold bounce risk (${rsi14.toFixed(1)})`);
   }
 
-  // 4. ADX + Volume Expansion (+/- 12)
+  // 4. ADX Directional Strength + Volume Expansion (+/- 12)
   if (adxVal.adx >= strategyConfig.minAdx) {
     const dir = adxVal.plusDi >= adxVal.minusDi ? 1 : -1;
-    score += dir * (volRatio >= 1.2 ? 12 : 6);
-    if (volRatio >= 1.2) {
+    const fullStrength = volRatio >= 1.2 || adxVal.adx >= 30;
+    score += dir * (fullStrength ? 12 : 6);
+    if (fullStrength) {
       reasons.push(`ADX ${adxVal.adx.toFixed(1)} with ${volRatio.toFixed(2)}x volume`);
     }
   } else {

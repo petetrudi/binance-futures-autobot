@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_RISK_CONFIG,
+  DEFAULT_STRATEGY_CONFIG,
   type NewsItem,
   type Position,
   type TradeRecord,
@@ -20,7 +21,7 @@ describe('BotDatabase (node:sqlite)', () => {
     const paper = db.getPaperAccount();
 
     expect(risk.defaultLeverage).toBe(DEFAULT_RISK_CONFIG.defaultLeverage);
-    expect(strategy.minConfidence).toBe(72);
+    expect(strategy.minConfidence).toBe(DEFAULT_STRATEGY_CONFIG.minConfidence);
     expect(paper.balance).toBe(500);
     db.close();
   });
@@ -218,12 +219,14 @@ describe('BotDatabase (node:sqlite)', () => {
       expect(strat.tp1ClosePct).toBe(50);
       expect(strat.tp2ClosePct).toBe(30);
       expect(strat.scannerTopN).toBe(20);
+      expect(strat.minConfidence).toBe(65);
 
-      // Subsequent custom user change (e.g. 15) should persist across restarts
-      migrated.saveStrategyConfig({ ...strat, scannerTopN: 15 });
+      // Subsequent custom user change (e.g. 15 pairs and 60% confidence) should persist across restarts
+      migrated.saveStrategyConfig({ ...strat, scannerTopN: 15, minConfidence: 60 });
       migrated.close();
       migrated = new BotDatabase(dbPath);
       expect(migrated.getStrategyConfig().scannerTopN).toBe(15);
+      expect(migrated.getStrategyConfig().minConfidence).toBe(60);
 
       const closed = migrated.getClosedPositions('TESTNET');
       expect(closed).toHaveLength(1);

@@ -232,13 +232,17 @@ export class BotDatabase {
 
     const currentStrat = this.getSetting<Partial<StrategyConfig>>('strategy_config', {});
     const migratedScanner20 = this.getSetting<boolean>('migrated_scanner_top_20', false);
+    const migratedConf65 = this.getSetting<boolean>('migrated_confidence_65', false);
     const needsScanner20Migration =
       !migratedScanner20 &&
       (currentStrat.scannerTopN === undefined || currentStrat.scannerTopN === 8);
+    const needsConf65Migration =
+      !migratedConf65 &&
+      (currentStrat.minConfidence === undefined || currentStrat.minConfidence === 72);
 
     if (
       currentStrat.minConfidence === undefined ||
-      currentStrat.minConfidence < 70 ||
+      needsConf65Migration ||
       currentStrat.tp3RiskReward === undefined ||
       currentStrat.tp1ClosePct === undefined ||
       currentStrat.tp2ClosePct === undefined ||
@@ -247,10 +251,9 @@ export class BotDatabase {
       this.saveStrategyConfig({
         ...DEFAULT_STRATEGY_CONFIG,
         ...currentStrat,
-        minConfidence:
-          currentStrat.minConfidence === undefined || currentStrat.minConfidence < 70
-            ? 72
-            : currentStrat.minConfidence,
+        minConfidence: needsConf65Migration
+          ? DEFAULT_STRATEGY_CONFIG.minConfidence
+          : (currentStrat.minConfidence ?? DEFAULT_STRATEGY_CONFIG.minConfidence),
         scannerTopN: needsScanner20Migration
           ? DEFAULT_STRATEGY_CONFIG.scannerTopN
           : (currentStrat.scannerTopN ?? DEFAULT_STRATEGY_CONFIG.scannerTopN),
@@ -270,6 +273,9 @@ export class BotDatabase {
     }
     if (!migratedScanner20) {
       this.setSetting('migrated_scanner_top_20', true);
+    }
+    if (!migratedConf65) {
+      this.setSetting('migrated_confidence_65', true);
     }
 
     const existingPaper = this.db

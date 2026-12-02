@@ -28,13 +28,18 @@ export function evaluateSignal({
   const reasons = [...technical.reasons, ...newsContext.headlineSummaries.slice(0, 2)];
   const vetoReasons: string[] = [];
 
-  // Adaptive weighting: if no news exists, technical carries full weight;
-  // high-impact coin-specific news gets larger weight when present.
+  // Adaptive weighting: neutral/low-impact chatter should not dilute a clean technical trend;
+  // news weighs in once directional sentiment or a high-impact catalyst is present.
   const hasNews = newsContext.articleCount > 0;
+  const hasActionableNews =
+    hasNews &&
+    (newsContext.hasBlackSwanAlert ||
+      newsContext.hasRecentHighImpact ||
+      Math.abs(newsContext.newsScore) >= 15);
   const hasStrongCatalyst =
-    hasNews && newsContext.hasRecentHighImpact && newsContext.coinSpecificCount > 0;
-  const techWeight = !hasNews ? 1.0 : hasStrongCatalyst ? 0.55 : 0.7;
-  const newsWeight = !hasNews ? 0.0 : hasStrongCatalyst ? 0.45 : 0.3;
+    hasActionableNews && newsContext.hasRecentHighImpact && newsContext.coinSpecificCount > 0;
+  const techWeight = !hasActionableNews ? 1.0 : hasStrongCatalyst ? 0.55 : 0.7;
+  const newsWeight = !hasActionableNews ? 0.0 : hasStrongCatalyst ? 0.45 : 0.3;
 
   const compositeScore = Math.round(
     technical.technicalScore * techWeight + newsContext.newsScore * newsWeight,

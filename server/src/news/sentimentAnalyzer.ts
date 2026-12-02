@@ -22,6 +22,20 @@ const BLACK_SWAN_PATTERNS = [
 
 const NEGATION_PATTERN = /\b(not|no|never|denies|denied|dismisses|false|rumor|debunked)\b/i;
 
+const ACTIVE_CRISIS_PATTERNS = [
+  /\bfunds\s+frozen\b/i,
+  /\bemergency\s+halt\b/i,
+  /\bwithdrawals?\s+(?:halted|suspended|paused|frozen)\b/i,
+  /\bannounces?\s+delist(?:ing)?\b/i,
+  /\bsec\s+sues\b/i,
+];
+
+const RETROSPECTIVE_OR_LEGAL_PATTERN =
+  /\b(tops?\s+(?:january|february|march|april|may|june|july|august|september|october|november|december|\d{4})|(?:monthly|quarterly|annual|yearly)\s+(?:report|roundup|summary|thefts?|hacks?|losses)|(?:january|february|march|april|may|june|july|august|september|october|november|december)\s+(?:crypto[\s-]*)?(?:thefts?|hacks?|exploits?|losses)|roundup|recap|retrospective|post[\s-]?mortem|judge|court|sentenc(?:e|ed|ing)|pleads?\s+guilty|settlement|restitution|reimburse(?:d|ment)?|compensat(?:e|ion)|deadline\s+to\s+return)\b/i;
+
+const SERVICE_RESTORED_PATTERN =
+  /\b(restores?|resum(?:es?|ed|ing)|reopens?)\b[\s\S]{0,60}\b(trading|services|withdrawals|deposits|operations)\b/i;
+
 const BULLISH_WEIGHTS: Array<[RegExp, number]> = [
   [/\betf\s+approv(?:ed|al)\b/i, 35],
   [/\bapproval|approved\b/i, 22],
@@ -60,6 +74,10 @@ export interface LexiconResult {
 export function analyzeArticleLexicon(title: string, body: string): LexiconResult {
   const text = `${title}. ${body}`.trim();
   const negated = NEGATION_PATTERN.test(text);
+  const hasActiveCrisis = ACTIVE_CRISIS_PATTERNS.some((pat) => pat.test(text));
+  const isRetrospectiveOrRecovered =
+    !hasActiveCrisis &&
+    (RETROSPECTIVE_OR_LEGAL_PATTERN.test(text) || SERVICE_RESTORED_PATTERN.test(text));
 
   let rawBlackSwan = false;
   for (const pat of BLACK_SWAN_PATTERNS) {
@@ -68,7 +86,7 @@ export function analyzeArticleLexicon(title: string, body: string): LexiconResul
       break;
     }
   }
-  const isBlackSwan = rawBlackSwan && !negated;
+  const isBlackSwan = rawBlackSwan && !negated && !isRetrospectiveOrRecovered;
 
   let score = 0;
   for (const [pat, w] of BULLISH_WEIGHTS) {
@@ -109,6 +127,7 @@ export interface SentimentBatchOptions {
   apiKey?: string;
   model?: string;
   geminiClient?: GeminiInteractionsLike;
+  onError?: (err: unknown) => void;
 }
 
 interface GeminiNewsAssessment {
@@ -221,6 +240,9 @@ export async function analyzeArticlesBatch(
 
       const rawText = response.output_text ?? '';
       const parsed = JSON.parse(rawText) as { items?: GeminiNewsAssessment[] };
+      if (!Array.isArray(parsed.items) || parsed.items.length === 0) {
+        throw new Error('Gemini returned empty news analysis items');
+      }
       const byIndex = new Map<number, GeminiNewsAssessment>();
       for (const item of parsed.items ?? []) {
         byIndex.set(item.index, item);
@@ -260,7 +282,8 @@ export async function analyzeArticlesBatch(
           createdAt: nowMs,
         });
       }
-    } catch {
+    } catch (err) {
+      options.onError?.(err);
       for (const raw of chunk) {
         results.push(buildLexiconNewsItem(raw, nowMs));
       }

@@ -7,6 +7,7 @@ import {
 } from '@bot/shared';
 import {
   evaluatePositionTick,
+  isAdverseBlackSwanExit,
   resolvePartialCloseQuantity,
 } from '../execution/positionLifecycle.js';
 
@@ -221,6 +222,64 @@ describe('Position lifecycle 3-TP state machine', () => {
     );
 
     expect(decision.type).toBe('EMERGENCY_CLOSE');
+  });
+
+  it('does not trigger directional Black Swan exit when news direction favors an open SHORT', () => {
+    const shortPos = makePosition({
+      symbol: 'TRXUSDT',
+      side: 'SHORT',
+      entryPrice: 0.25,
+      markPrice: 0.25,
+      stopLoss: 0.258,
+      takeProfit1: 0.242,
+      takeProfit2: 0.236,
+      takeProfit3: 0.226,
+      peakPrice: 0.25,
+      entryAtr: 0.005,
+    });
+    const bearishMacroBlackSwan: CoinNewsContext = {
+      symbol: 'TRXUSDT',
+      newsScore: -80,
+      articleCount: 4,
+      coinSpecificCount: 0,
+      hasRecentHighImpact: true,
+      hasBlackSwanAlert: true,
+      dominantSentiment: 'BEARISH',
+      headlineSummaries: ['[CRITICAL] Bearish macro event'],
+    };
+
+    expect(isAdverseBlackSwanExit('SHORT', bearishMacroBlackSwan)).toBe(false);
+    expect(isAdverseBlackSwanExit('LONG', { ...bearishMacroBlackSwan, newsScore: -32 })).toBe(
+      false,
+    );
+    expect(isAdverseBlackSwanExit('LONG', bearishMacroBlackSwan)).toBe(true);
+
+    const decision = evaluatePositionTick(
+      shortPos,
+      0.249,
+      0.005,
+      bearishMacroBlackSwan,
+      1_100_000,
+      DEFAULT_STRATEGY_CONFIG,
+    );
+    expect(decision.type).toBe('HOLD');
+
+    const bullishShortAdverse: CoinNewsContext = {
+      ...bearishMacroBlackSwan,
+      newsScore: 65,
+      dominantSentiment: 'BULLISH',
+    };
+    expect(isAdverseBlackSwanExit('SHORT', bullishShortAdverse)).toBe(true);
+    expect(
+      evaluatePositionTick(
+        shortPos,
+        0.251,
+        0.005,
+        bullishShortAdverse,
+        1_100_000,
+        DEFAULT_STRATEGY_CONFIG,
+      ).type,
+    ).toBe('EMERGENCY_CLOSE');
   });
 
   it('splits 50% / 30% / 20% cleanly on normal lot sizes and guards atomic lots (0.001 BTC runner)', () => {

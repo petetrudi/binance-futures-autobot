@@ -56,6 +56,30 @@ describe('News fetcher and sentiment intelligence', () => {
       '',
     );
     expect(negated.isBlackSwan).toBe(false);
+
+    const roundup = analyzeArticleLexicon(
+      'French bank’s $133M hack tops November crypto-linked thefts: PeckShield',
+      'Monthly security roundup comparing traditional finance and crypto incidents.',
+    );
+    expect(roundup.isBlackSwan).toBe(false);
+
+    const legalRecovery = analyzeArticleLexicon(
+      'Judge backs six-week deadline to return crypto from Binance hack',
+      'Court backs restitution plan to return funds to victims.',
+    );
+    expect(legalRecovery.isBlackSwan).toBe(false);
+
+    const serviceRestored = analyzeArticleLexicon(
+      'Mercado Bitcoin restores more trading services after $49M hack',
+      'Exchange resumes spot markets and gradually reopens withdrawals.',
+    );
+    expect(serviceRestored.isBlackSwan).toBe(false);
+
+    const activeHack = analyzeArticleLexicon(
+      'Bybit suffers $1.4B exploit; emergency halt on withdrawals',
+      'Suspicious outflows prompt immediate withdrawal freeze.',
+    );
+    expect(activeHack.isBlackSwan).toBe(true);
   });
 
   it('aggregates coin-specific and macro news with exponential time decay', () => {
@@ -184,10 +208,13 @@ describe('News fetcher and sentiment intelligence', () => {
         create: vi.fn().mockRejectedValue(new Error('Quota exceeded')),
       },
     };
+    const onError = vi.fn();
     const fallback = await analyzeArticlesBatch(rawArticles, {
       geminiClient: failingClient as never,
       model: 'gemini-3.8-flash',
+      onError,
     });
+    expect(onError).toHaveBeenCalledTimes(1);
     expect(fallback[0].analysisSource).toBe('LEXICON');
     expect(fallback[0].symbols).toContain('ETHUSDT');
   });

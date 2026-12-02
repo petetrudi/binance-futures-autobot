@@ -100,6 +100,18 @@ export function computeUnrealizedPnl(position: Position, markPrice: number): num
 }
 
 /**
+ * Returns true when an active Black Swan news alert directly threatens an open position's side.
+ * Bearish shocks threaten LONG positions; sharp bullish shocks threaten SHORT positions.
+ */
+export function isAdverseBlackSwanExit(
+  side: Position['side'],
+  newsContext: CoinNewsContext | null,
+): boolean {
+  if (!newsContext?.hasBlackSwanAlert) return false;
+  return side === 'LONG' ? newsContext.newsScore <= -40 : newsContext.newsScore >= 40;
+}
+
+/**
  * Pure deterministic 3-TP position lifecycle evaluator:
  * - Black Swan emergency exit & Hard SL
  * - TP1 partial close (50% initial) + Break-Even SL (+0.12% fee buffer)
@@ -119,17 +131,13 @@ export function evaluatePositionTick(
     ? Math.max(position.peakPrice, markPrice)
     : Math.min(position.peakPrice, markPrice);
 
-  // 1. Black Swan Emergency News Exit
-  if (newsContext?.hasBlackSwanAlert) {
-    const adverseForLong = isLong && newsContext.newsScore <= -40;
-    const adverseForShort = !isLong && newsContext.newsScore >= 40;
-    if (adverseForLong || adverseForShort) {
-      return {
-        type: 'EMERGENCY_CLOSE',
-        triggerPrice: markPrice,
-        reason: `Black Swan emergency exit triggered (news score ${newsContext.newsScore})`,
-      };
-    }
+  // 1. Black Swan Emergency News Exit (directional + severity gated)
+  if (isAdverseBlackSwanExit(position.side, newsContext)) {
+    return {
+      type: 'EMERGENCY_CLOSE',
+      triggerPrice: markPrice,
+      reason: `Black Swan emergency exit triggered (news score ${newsContext!.newsScore})`,
+    };
   }
 
   // 2. Hard Stop Loss

@@ -155,4 +155,30 @@ describe('Decision fusion engine', () => {
     expect(signal.action).toBe('HOLD');
     expect(signal.vetoReasons.length).toBeGreaterThan(0);
   });
+
+  it('does not dilute clean technical setups when background news is neutral', () => {
+    const signal = evaluateSignal({
+      technical: makeTechnical({
+        regime: 'STRONG_TREND_DOWN',
+        trend4h: 'NEUTRAL',
+        trend1h: 'BEARISH',
+        trend15m: 'BEARISH',
+        technicalScore: -66,
+      }),
+      newsContext: makeNews({
+        newsScore: -5,
+        articleCount: 12,
+        coinSpecificCount: 1,
+        hasRecentHighImpact: false,
+        hasBlackSwanAlert: false,
+        dominantSentiment: 'NEUTRAL',
+      }),
+      btcChange1hPct: -0.6,
+      strategyConfig: { ...DEFAULT_STRATEGY_CONFIG, minConfidence: 65 },
+    });
+
+    expect(signal.compositeScore).toBe(-66);
+    expect(signal.confidence).toBeGreaterThanOrEqual(65);
+    expect(signal.action).toBe('SHORT');
+  });
 });

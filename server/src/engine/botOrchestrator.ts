@@ -33,6 +33,7 @@ import {
 import {
   computeUnrealizedPnl,
   evaluatePositionTick,
+  isAdverseBlackSwanExit,
 } from '../execution/positionLifecycle.js';
 import { scanMarketCandidates } from '../market/autoScanner.js';
 import type { BinanceFuturesClient } from '../market/binanceClient.js';
@@ -235,17 +236,33 @@ export class BotOrchestrator extends EventEmitter {
       const raw = await fetchCryptoNews(this.credentials.cryptoPanicApiKey);
       const unseen = raw.filter((item) => !this.db.hasNewsHash(item.urlHash));
       if (unseen.length > 0) {
+        const aiErrors: string[] = [];
         const analyzed = await analyzeArticlesBatch(unseen.slice(0, 24), {
           apiKey: this.credentials.geminiApiKey,
           model: this.strategyConfig.geminiModel,
+          onError: (err) => {
+            const msg = err instanceof Error ? err.message : String(err);
+            if (!aiErrors.includes(msg)) aiErrors.push(msg);
+          },
         });
+        if (aiErrors.length > 0) {
+          this.log(
+            'WARN',
+            'News',
+            `Gemini AI fallback to Lexicon (${this.strategyConfig.geminiModel}): ${aiErrors[0]}`,
+          );
+        }
         const inserted = this.db.insertNewsItems(analyzed);
         if (inserted > 0) {
           const aiCount = analyzed.filter((n) => n.analysisSource === 'GEMINI_AI').length;
+          const aiSuffix =
+            aiCount === 0 && !this.credentials.geminiApiKey?.trim()
+              ? ' (GEMINI_API_KEY unset)'
+              : '';
           this.log(
             'INFO',
             'News',
-            `Ingested ${inserted} new articles (${aiCount} Gemini AI, ${inserted - aiCount} Lexicon)`,
+            `Ingested ${inserted} new articles (${aiCount} Gemini AI, ${inserted - aiCount} Lexicon)${aiSuffix}`,
           );
           const blackSwans = analyzed.filter((n) => n.isBlackSwan);
           for (const bs of blackSwans) {
@@ -345,18 +362,18 @@ export class BotOrchestrator extends EventEmitter {
             strategyConfig: this.strategyConfig,
           });
 
-          // Handle emergency exit if Black Swan flagged for an active position
+          // Handle emergency exit only when Black Swan news direction threatens the open position
           if (signal.emergencyCloseRequired) {
             const openPos = this.db
               .getOpenPositions(this.mode)
               .find((p) => p.symbol === candidate.symbol);
-            if (openPos) {
+            if (openPos && isAdverseBlackSwanExit(openPos.side, newsCtx)) {
               const px = this.marketStream.getMarkPrice(openPos.symbol) ?? candidate.markPrice;
               await this.closePositionInternal(
                 openPos,
                 'CLOSE_EMERGENCY',
                 px,
-                'Black Swan emergency signal exit',
+                `Black Swan emergency signal exit (news score ${newsCtx.newsScore})`,
               );
             }
           }

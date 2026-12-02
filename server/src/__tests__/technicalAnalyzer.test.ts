@@ -53,4 +53,15 @@ describe('Multi-timeframe technical analyzer', () => {
     expect(['RANGING', 'HIGH_VOLATILITY_CHOP']).toContain(analysis.regime);
     expect(Math.abs(analysis.technicalScore)).toBeLessThan(40);
   });
+
+  it('scores strong 15m + 1H trend setups above starvation levels even when 4H lags neutral', () => {
+    const c15m = makeTrendCandles(220, 400, -0.55, 0.002, 15 * 60_000);
+    const c1h = makeTrendCandles(220, 400, -0.8, 0.002, 60 * 60_000);
+    const c4h = makeChopCandles(220, 300, 0.004);
+
+    const analysis = analyzeMultiTimeframe('BTCUSDT', c15m, c1h, c4h, -0.0001);
+    expect(analysis.trend1h).toBe('BEARISH');
+    expect(analysis.regime).toBe('STRONG_TREND_DOWN');
+    expect(analysis.technicalScore).toBeLessThanOrEqual(-62);
+  });
 });
