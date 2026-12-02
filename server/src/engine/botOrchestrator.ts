@@ -38,10 +38,15 @@ import {
 import { scanMarketCandidates } from '../market/autoScanner.js';
 import type { BinanceFuturesClient } from '../market/binanceClient.js';
 import type { MarketStream } from '../market/marketStream.js';
-import { fetchCryptoNews } from '../news/newsFetcher.js';
+import {
+  fetchCryptoNews,
+  isCryptoRelevantArticle,
+  isUrgentCryptoCatalyst,
+} from '../news/newsFetcher.js';
 import {
   analyzeArticlesBatch,
   getCoinNewsContext,
+  parseGeminiRetryDelayMs,
 } from '../news/sentimentAnalyzer.js';
 import type { TelegramNotifier } from '../notifications/telegramNotifier.js';
 import { evaluateRisk } from '../risk/riskManager.js';
@@ -76,6 +81,8 @@ export class BotOrchestrator extends EventEmitter {
 
   private lastScanAt: number | null = null;
   private lastNewsRefreshAt: number | null = null;
+  private geminiCooldownUntilMs = 0;
+  private lastGeminiBatchAt = 0;
   private lastTickAt: number | null = null;
   private lastTickBroadcastAt = 0;
   private lastTickSignature = '';
@@ -234,15 +241,43 @@ export class BotOrchestrator extends EventEmitter {
     this.newsRefreshInProgress = true;
     try {
       const raw = await fetchCryptoNews(this.credentials.cryptoPanicApiKey);
-      const unseen = raw.filter((item) => !this.db.hasNewsHash(item.urlHash));
+      const unseen = raw.filter(
+        (item) =>
+          isCryptoRelevantArticle(item.title, item.summarySourceText) &&
+          !this.db.hasNewsHash(item.urlHash),
+      );
       if (unseen.length > 0) {
+        const now = Date.now();
+        const batch = unseen.slice(0, 24);
+        const hasGeminiKey = Boolean(this.credentials.geminiApiKey?.trim());
+        const inCooldown = now < this.geminiCooldownUntilMs;
+        const hasUrgent = batch.some((item) =>
+          isUrgentCryptoCatalyst(item.title, item.summarySourceText),
+        );
+        const spacingMs = hasUrgent ? 5 * 60_000 : 45 * 60_000;
+        const useGemini =
+          hasGeminiKey &&
+          !inCooldown &&
+          (batch.length >= 4 || now - this.lastGeminiBatchAt >= spacingMs);
+
+        if (useGemini) {
+          this.lastGeminiBatchAt = now;
+        }
+
         const aiErrors: string[] = [];
-        const analyzed = await analyzeArticlesBatch(unseen.slice(0, 24), {
-          apiKey: this.credentials.geminiApiKey,
+        const analyzed = await analyzeArticlesBatch(batch, {
+          apiKey: useGemini ? this.credentials.geminiApiKey : undefined,
           model: this.strategyConfig.geminiModel,
           onError: (err) => {
             const msg = err instanceof Error ? err.message : String(err);
             if (!aiErrors.includes(msg)) aiErrors.push(msg);
+            const retryMs = parseGeminiRetryDelayMs(err);
+            if (retryMs > 0) {
+              this.geminiCooldownUntilMs = Math.max(
+                this.geminiCooldownUntilMs,
+                Date.now() + retryMs,
+              );
+            }
           },
         });
         if (aiErrors.length > 0) {
@@ -255,10 +290,12 @@ export class BotOrchestrator extends EventEmitter {
         const inserted = this.db.insertNewsItems(analyzed);
         if (inserted > 0) {
           const aiCount = analyzed.filter((n) => n.analysisSource === 'GEMINI_AI').length;
-          const aiSuffix =
-            aiCount === 0 && !this.credentials.geminiApiKey?.trim()
-              ? ' (GEMINI_API_KEY unset)'
-              : '';
+          let aiSuffix = '';
+          if (aiCount === 0) {
+            if (!hasGeminiKey) aiSuffix = ' (GEMINI_API_KEY unset)';
+            else if (inCooldown || aiErrors.length > 0) aiSuffix = ' (Gemini rate-limit cooldown)';
+            else if (!useGemini) aiSuffix = ' (Lexicon quota saver)';
+          }
           this.log(
             'INFO',
             'News',
@@ -927,6 +964,7 @@ export class BotOrchestrator extends EventEmitter {
       }
       if (c.geminiApiKey !== undefined) {
         this.credentials.geminiApiKey = c.geminiApiKey.trim();
+        this.geminiCooldownUntilMs = 0;
       }
       if (c.cryptoPanicApiKey !== undefined) {
         this.credentials.cryptoPanicApiKey = c.cryptoPanicApiKey.trim();
@@ -950,7 +988,16 @@ export class BotOrchestrator extends EventEmitter {
     }
 
     if (payload.risk) {
-      this.riskConfig = { ...this.riskConfig, ...payload.risk };
+      const mergedRisk = { ...this.riskConfig, ...payload.risk };
+      if (
+        !Number.isFinite(mergedRisk.maxSameDirectionPositions) ||
+        mergedRisk.maxSameDirectionPositions < 1 ||
+        mergedRisk.maxSameDirectionPositions > 10
+      ) {
+        throw new Error('Max same-direction positions must be between 1 and 10');
+      }
+      mergedRisk.maxSameDirectionPositions = Math.round(mergedRisk.maxSameDirectionPositions);
+      this.riskConfig = mergedRisk;
       this.db.saveRiskConfig(this.riskConfig);
     }
 

@@ -44,10 +44,18 @@ const COIN_KEYWORD_MAP: Array<[RegExp, string]> = [
   [/\b(hyperliquid|hype)\b/i, 'HYPEUSDT'],
   [/\b(trx|tron)\b/i, 'TRXUSDT'],
   [/\b(xlm|stellar)\b/i, 'XLMUSDT'],
+  [/\b(zcash|zec)\b/i, 'ZECUSDT'],
+  [/\b(world\s*liberty\s*financial|wlfi)\b/i, 'WLFIUSDT'],
 ];
 
 const MACRO_REGEX =
   /\b(fed|fomc|cpi|inflation|powell|interest\s*rate|sec|etf|treasury|tariff|trump|recession|binance|crypto\s*market|stablecoin|tether|usdt)\b/i;
+
+const CRYPTO_RELEVANCE_REGEX =
+  /\b(crypto(?:currency|currencies)?|bitcoin|btc|ethereum|ether|eth|altcoin|defi|blockchain|web3|stablecoin|tether|usdt|usdc|binance|coinbase|bybit|okx|kraken|hyperliquid|bitget|deribit|perp(?:etual)?|futures|open\s*interest|funding\s*rate|etf|spot\s*etf|sec\b|cftc|fomc|fed\b|cpi|ppi|powell|interest\s*rate|rate\s*(?:cut|hike)|inflation|treasury|token|memecoin|layer[\s-]?[12]|rollup|validator|staking|airdrop|on[\s-]?chain|lending\s*pool|dex\b|cex\b|whale|hack(?:ed|ing)?|exploit(?:ed)?|delist(?:ed|ing)?|insolven(?:t|cy)|bankrupt(?:cy)?)\b/i;
+
+const URGENT_CATALYST_REGEX =
+  /\b(etf|fed\b|fomc|cpi|ppi|powell|rate\s*(?:cut|hike)|sec\s+sues|hack(?:ed|ing)?|exploit(?:ed)?|delist(?:ed|ing)?|bankrupt(?:cy)?|insolven(?:t|cy)|funds\s+frozen|emergency\s+halt)\b/i;
 
 function decodeHtmlEntities(input: string): string {
   return input
@@ -105,6 +113,22 @@ export function parseRssFeedXml(xml: string, source: string): RawNewsArticle[] {
   }
 
   return items;
+}
+
+/**
+ * Returns true when an article relates to crypto assets, exchanges, DeFi, or key macro catalysts.
+ */
+export function isCryptoRelevantArticle(title: string, body = ''): boolean {
+  const text = `${title} ${body}`;
+  return COIN_KEYWORD_MAP.some(([pat]) => pat.test(text)) || CRYPTO_RELEVANCE_REGEX.test(text);
+}
+
+/**
+ * Returns true when an article mentions a tracked coin or a high-urgency macro/risk catalyst.
+ */
+export function isUrgentCryptoCatalyst(title: string, body = ''): boolean {
+  const text = `${title} ${body}`;
+  return COIN_KEYWORD_MAP.some(([pat]) => pat.test(text)) || URGENT_CATALYST_REGEX.test(text);
 }
 
 /**
@@ -195,5 +219,7 @@ export async function fetchCryptoNews(
       }
     }
   }
-  return Array.from(deduped.values()).sort((a, b) => b.publishedAt - a.publishedAt);
+  return Array.from(deduped.values())
+    .filter((a) => isCryptoRelevantArticle(a.title, a.summarySourceText))
+    .sort((a, b) => b.publishedAt - a.publishedAt);
 }

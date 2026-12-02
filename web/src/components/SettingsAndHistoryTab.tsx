@@ -52,6 +52,9 @@ export function SettingsAndHistoryTab({
   const [maxConcurrentPositions, setMaxConcurrentPositions] = useState(
     settings.risk.maxConcurrentPositions,
   );
+  const [maxSameDirectionPositions, setMaxSameDirectionPositions] = useState(
+    settings.risk.maxSameDirectionPositions ?? 4,
+  );
   const [maxDailyLossPct, setMaxDailyLossPct] = useState(settings.risk.maxDailyLossPct);
   const [minConfidence, setMinConfidence] = useState(settings.strategy.minConfidence);
   const [tp1RiskReward, setTp1RiskReward] = useState(settings.strategy.tp1RiskReward);
@@ -133,6 +136,7 @@ export function SettingsAndHistoryTab({
     setMaxMarginPerTradePct(settings.risk.maxMarginPerTradePct ?? 10);
     setMaxAccountCapitalUsdt(settings.risk.maxAccountCapitalUsdt ?? 500);
     setMaxConcurrentPositions(settings.risk.maxConcurrentPositions);
+    setMaxSameDirectionPositions(settings.risk.maxSameDirectionPositions ?? 4);
     setMaxDailyLossPct(settings.risk.maxDailyLossPct);
     setMinConfidence(settings.strategy.minConfidence);
     setTp1RiskReward(settings.strategy.tp1RiskReward);
@@ -164,6 +168,7 @@ export function SettingsAndHistoryTab({
         maxMarginPerTradePct,
         maxAccountCapitalUsdt: maxAccountCapitalUsdt > 0 ? maxAccountCapitalUsdt : undefined,
         maxConcurrentPositions,
+        maxSameDirectionPositions,
         maxDailyLossPct,
       },
       strategy: {
@@ -291,6 +296,18 @@ export function SettingsAndHistoryTab({
                   max={10}
                   value={maxConcurrentPositions}
                   onChange={(e) => setMaxConcurrentPositions(Number(e.target.value))}
+                  className="font-mono-num mt-1 h-[30px] w-full rounded border border-slate-700 bg-[#0E1420] px-2 text-xs text-slate-100"
+                />
+              </label>
+
+              <label className="flex flex-col text-[11px] text-slate-400">
+                Max Same-Direction
+                <input
+                  type="number"
+                  min={1}
+                  max={10}
+                  value={maxSameDirectionPositions}
+                  onChange={(e) => setMaxSameDirectionPositions(Number(e.target.value))}
                   className="font-mono-num mt-1 h-[30px] w-full rounded border border-slate-700 bg-[#0E1420] px-2 text-xs text-slate-100"
                 />
               </label>

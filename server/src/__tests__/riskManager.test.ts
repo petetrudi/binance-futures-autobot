@@ -176,6 +176,22 @@ describe('Risk management engine', () => {
     });
     expect(corrRes.approved).toBe(false);
     expect(corrRes.rejectionReason?.toLowerCase()).toContain('direction');
+
+    const unlockedRes = evaluateRisk({
+      signal: makeSignal({ symbol: '1000PEPEUSDT', action: 'SHORT', confidence: 92 }),
+      account: makeAccount(),
+      openPositions: [makeOpenPosition('BTCUSDT', 'SHORT'), makeOpenPosition('ETHUSDT', 'SHORT')],
+      symbolFilter: SOL_FILTER,
+      recentClosedSymbolTimes: new Map(),
+      riskConfig: {
+        ...DEFAULT_RISK_CONFIG,
+        maxConcurrentPositions: 5,
+        maxSameDirectionPositions: 5,
+      },
+      botState: { killSwitchActive: false, running: true },
+      nowMs: Date.now(),
+    });
+    expect(unlockedRes.approved).toBe(true);
   });
 
   it('enforces per-symbol stop-loss cooldown window', () => {

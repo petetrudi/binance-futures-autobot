@@ -60,6 +60,30 @@ function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
 }
 
+/**
+ * Extracts rate-limit backoff duration (ms) from a Gemini API error when quota/429 is hit.
+ * Returns 0 for non-rate-limit errors.
+ */
+export function parseGeminiRetryDelayMs(err: unknown): number {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  const retryMatch = msg.match(
+    /retry\s+in\s+(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?/i,
+  );
+  if (retryMatch && (retryMatch[1] || retryMatch[2] || retryMatch[3])) {
+    const hours = Number(retryMatch[1] ?? 0);
+    const mins = Number(retryMatch[2] ?? 0);
+    const secs = Number(retryMatch[3] ?? 0);
+    const totalMs = Math.round((hours * 3600 + mins * 60 + secs) * 1000);
+    if (totalMs > 0) {
+      return clamp(totalMs, 60_000, 12 * 3_600_000);
+    }
+  }
+  if (/429|rate\s*limit|quota\s*exceeded|resource_exhausted/i.test(msg)) {
+    return 30 * 60_000;
+  }
+  return 0;
+}
+
 export interface LexiconResult {
   sentiment: SentimentLabel;
   score: number;

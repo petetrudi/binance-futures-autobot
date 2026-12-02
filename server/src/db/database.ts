@@ -230,6 +230,24 @@ export class BotDatabase {
       });
     }
 
+    const migratedSameDirCap = this.getSetting<boolean>('migrated_same_dir_cap', false);
+    if (!migratedSameDirCap) {
+      const latestRisk = this.getSetting<Partial<RiskConfig>>('risk_config', {});
+      const targetConcurrent =
+        latestRisk.maxConcurrentPositions ?? DEFAULT_RISK_CONFIG.maxConcurrentPositions;
+      if (
+        latestRisk.maxSameDirectionPositions === undefined ||
+        latestRisk.maxSameDirectionPositions === 2
+      ) {
+        this.saveRiskConfig({
+          ...DEFAULT_RISK_CONFIG,
+          ...latestRisk,
+          maxSameDirectionPositions: Math.max(4, targetConcurrent),
+        });
+      }
+      this.setSetting('migrated_same_dir_cap', true);
+    }
+
     const currentStrat = this.getSetting<Partial<StrategyConfig>>('strategy_config', {});
     const migratedScanner20 = this.getSetting<boolean>('migrated_scanner_top_20', false);
     const migratedConf65 = this.getSetting<boolean>('migrated_confidence_65', false);

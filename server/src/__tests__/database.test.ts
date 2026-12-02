@@ -21,6 +21,7 @@ describe('BotDatabase (node:sqlite)', () => {
     const paper = db.getPaperAccount();
 
     expect(risk.defaultLeverage).toBe(DEFAULT_RISK_CONFIG.defaultLeverage);
+    expect(risk.maxSameDirectionPositions).toBe(4);
     expect(strategy.minConfidence).toBe(DEFAULT_STRATEGY_CONFIG.minConfidence);
     expect(paper.balance).toBe(500);
     db.close();
@@ -194,6 +195,19 @@ describe('BotDatabase (node:sqlite)', () => {
         now,
       );
     raw
+      .prepare('INSERT INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)')
+      .run(
+        'risk_config',
+        JSON.stringify({
+          ...DEFAULT_RISK_CONFIG,
+          maxConcurrentPositions: 5,
+          maxSameDirectionPositions: 2,
+          maxMarginPerTradePct: 10,
+          maxAccountCapitalUsdt: 500,
+        }),
+        now,
+      );
+    raw
       .prepare(
         `INSERT INTO positions (
           id, mode, symbol, side, status, entry_price, mark_price, quantity, remaining_quantity,
@@ -227,6 +241,13 @@ describe('BotDatabase (node:sqlite)', () => {
       migrated = new BotDatabase(dbPath);
       expect(migrated.getStrategyConfig().scannerTopN).toBe(15);
       expect(migrated.getStrategyConfig().minConfidence).toBe(60);
+
+      // Legacy same-direction cap of 2 unlocks to match 5 concurrent positions, and custom edits persist
+      expect(migrated.getRiskConfig().maxSameDirectionPositions).toBe(5);
+      migrated.saveRiskConfig({ ...migrated.getRiskConfig(), maxSameDirectionPositions: 3 });
+      migrated.close();
+      migrated = new BotDatabase(dbPath);
+      expect(migrated.getRiskConfig().maxSameDirectionPositions).toBe(3);
 
       const closed = migrated.getClosedPositions('TESTNET');
       expect(closed).toHaveLength(1);

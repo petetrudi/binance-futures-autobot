@@ -1,10 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { NewsItem } from '@bot/shared';
-import { detectAffectedSymbols, parseRssFeedXml } from '../news/newsFetcher.js';
+import {
+  detectAffectedSymbols,
+  isCryptoRelevantArticle,
+  parseRssFeedXml,
+} from '../news/newsFetcher.js';
 import {
   analyzeArticleLexicon,
   analyzeArticlesBatch,
   getCoinNewsContext,
+  parseGeminiRetryDelayMs,
 } from '../news/sentimentAnalyzer.js';
 
 describe('News fetcher and sentiment intelligence', () => {
@@ -217,5 +222,55 @@ describe('News fetcher and sentiment intelligence', () => {
     expect(onError).toHaveBeenCalledTimes(1);
     expect(fallback[0].analysisSource).toBe('LEXICON');
     expect(fallback[0].symbols).toContain('ETHUSDT');
+  });
+
+  it('filters out off-topic non-crypto articles while retaining crypto and macro catalysts', () => {
+    expect(
+      isCryptoRelevantArticle(
+        'Amazon enters open-weight AI race with first frontier model, Ergo',
+        'Amazon Web Services launched a new AI foundation model.',
+      ),
+    ).toBe(false);
+    expect(
+      isCryptoRelevantArticle(
+        'Warren Buffett, billionaire investor and Berkshire icon, dies at 96',
+        'Tributes pour in for the Berkshire Hathaway chairman.',
+      ),
+    ).toBe(false);
+    expect(
+      isCryptoRelevantArticle(
+        "Nvidia's Jensen Huang Tells Congress He Didn't Believe Alice Huang Was a Chinese Spy",
+        'Chipmaker CEO discusses semiconductor export policy.',
+      ),
+    ).toBe(false);
+
+    expect(
+      isCryptoRelevantArticle(
+        'Fed’s Bowman warns stablecoin rules may miss GENIUS Act start date',
+        'Regulatory timeline update for dollar-backed tokens.',
+      ),
+    ).toBe(true);
+    expect(
+      isCryptoRelevantArticle(
+        'WLFI surges as World Liberty Financial updates DeFi lending pool',
+        'Token rallies across perpetual markets.',
+      ),
+    ).toBe(true);
+    expect(
+      isCryptoRelevantArticle(
+        'Zcash shielded pool sees record inflows ahead of halving',
+        'ZEC volume climbs on major exchanges.',
+      ),
+    ).toBe(true);
+  });
+
+  it('parses Gemini 429 retry-in durations accurately for rate-limit cooldowns', () => {
+    const msg =
+      '429 Rate limit exceeded for model gemini-3.8-flash (limit: 20 requests per day on Free Tier). Please retry in 6h4m53s or upgrade your tier at https://ai.dev/rate-limit.';
+    const ms = parseGeminiRetryDelayMs(new Error(msg));
+    expect(ms).toBe((6 * 3600 + 4 * 60 + 53) * 1000);
+
+    expect(parseGeminiRetryDelayMs(new Error('429 Quota exceeded'))).toBe(30 * 60_000);
+    expect(parseGeminiRetryDelayMs(new Error('Network timeout'))).toBe(0);
   });
 });
