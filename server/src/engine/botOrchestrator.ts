@@ -642,6 +642,7 @@ export class BotOrchestrator extends EventEmitter {
           newsCtx,
           now,
           this.strategyConfig,
+          filter.tickSize,
         );
 
         if (decision.type === 'HOLD') {
@@ -688,12 +689,14 @@ export class BotOrchestrator extends EventEmitter {
             filter,
             decision.activateTrailing,
           );
-          if (!decision.activateTrailing) {
+          if (!decision.activateTrailing && updated.stopLoss !== pos.stopLoss) {
             this.log(
               'INFO',
               'Position',
               `Early break-even locked on ${pos.symbol}: SL moved to ${updated.stopLoss}`,
             );
+            this.emitSnapshotUpdate();
+          } else if (updated.peakPrice !== pos.peakPrice || updated.trailingActive !== pos.trailingActive) {
             this.emitSnapshotUpdate();
           }
         } else if (decision.type === 'CLOSE_SL') {

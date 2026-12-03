@@ -202,5 +202,36 @@ describe('Multi-timeframe technical analyzer', () => {
     const bearishKnife15m = makeTrendCandles(120, 120, -0.25, 0.002, 15 * 60_000);
     const knifeAnalysis = analyzeMultiTimeframe('TRUMPUSDT', bearishKnife15m, flat1h, flat4h, 0.0);
     expect(knifeAnalysis.technicalScore).toBeLessThan(0);
+
+    // Must NOT trigger Flash-dump bounce LONG against active 15m bearish stack even with steep dump + hammer wick in RANGING 1H/4H
+    const kLast = bearishKnife15m.at(-1)!;
+    const sharpDump = {
+      openTime: kLast.closeTime + 1,
+      open: kLast.close,
+      high: kLast.close * 1.001,
+      low: kLast.close * 0.96,
+      close: kLast.close * 0.962,
+      volume: 3_500,
+      closeTime: kLast.closeTime + 15 * 60_000,
+      quoteVolume: kLast.close * 0.962 * 3_500,
+    };
+    const hammerAttempt = {
+      openTime: sharpDump.closeTime + 1,
+      open: sharpDump.close * 1.001,
+      high: sharpDump.close * 1.004,
+      low: sharpDump.close * 0.982,
+      close: sharpDump.close * 1.003,
+      volume: 3_200,
+      closeTime: sharpDump.closeTime + 15 * 60_000,
+      quoteVolume: sharpDump.close * 1.003 * 3_200,
+    };
+    const uniStyleKnife = analyzeMultiTimeframe(
+      'UNIUSDT',
+      [...bearishKnife15m, sharpDump, hammerAttempt],
+      flat1h,
+      flat4h,
+      0.0,
+    );
+    expect(uniStyleKnife.technicalScore).toBeLessThan(20);
   });
 });

@@ -16,7 +16,10 @@ import {
   type TradingMode,
 } from '@bot/shared';
 import { isCryptoRelevantArticle } from '../news/newsFetcher.js';
-import { analyzeArticleLexicon } from '../news/sentimentAnalyzer.js';
+import {
+  analyzeArticleLexicon,
+  shouldSuppressBlackSwan,
+} from '../news/sentimentAnalyzer.js';
 
 export interface PaperAccountRow {
   balance: number;
@@ -350,17 +353,18 @@ export class BotDatabase {
       this.setSetting('migrated_sl_cooldown_90', true);
     }
 
-    const migratedCleanNews = this.getSetting<boolean>('migrated_clean_news_v2', false);
+    const migratedCleanNews = this.getSetting<boolean>('migrated_clean_news_v3', false);
     if (!migratedCleanNews) {
-      const lexiconRows = this.db
+      const newsRows = this.db
         .prepare(
-          "SELECT id, title, summary, is_black_swan FROM news_items WHERE analysis_source = 'LEXICON'",
+          'SELECT id, title, summary, is_black_swan, analysis_source FROM news_items',
         )
         .all() as Array<{
         id: string;
         title: string;
         summary: string;
         is_black_swan: number;
+        analysis_source: string;
       }>;
 
       const deleteStmt = this.db.prepare('DELETE FROM news_items WHERE id = ?');
@@ -368,14 +372,15 @@ export class BotDatabase {
         'UPDATE news_items SET sentiment = ?, score = ?, impact = ?, is_black_swan = ?, summary = ? WHERE id = ?',
       );
 
-      for (const row of lexiconRows) {
+      for (const row of newsRows) {
         if (!isCryptoRelevantArticle(row.title, row.summary)) {
           deleteStmt.run(row.id);
           continue;
         }
         if (row.is_black_swan === 1) {
+          const suppressed = shouldSuppressBlackSwan(row.title, row.summary);
           const rescored = analyzeArticleLexicon(row.title, '');
-          if (!rescored.isBlackSwan) {
+          if (suppressed || (row.analysis_source === 'LEXICON' && !rescored.isBlackSwan)) {
             updateStmt.run(
               rescored.sentiment,
               rescored.score,
@@ -387,7 +392,7 @@ export class BotDatabase {
           }
         }
       }
-      this.setSetting('migrated_clean_news_v2', true);
+      this.setSetting('migrated_clean_news_v3', true);
     }
 
     const existingPaper = this.db

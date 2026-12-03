@@ -6,7 +6,11 @@ import type {
   NewsItem,
   SentimentLabel,
 } from '@bot/shared';
-import { detectAffectedSymbols, type RawNewsArticle } from './newsFetcher.js';
+import {
+  detectAffectedSymbols,
+  isCryptoRelevantArticle,
+  type RawNewsArticle,
+} from './newsFetcher.js';
 
 const BLACK_SWAN_PATTERNS = [
   /\bhack(?:ed|ing)?\b/i,
@@ -35,6 +39,32 @@ const RETROSPECTIVE_OR_LEGAL_PATTERN =
 
 const SERVICE_RESTORED_PATTERN =
   /\b(restor(?:es?|ed|ing)|resum(?:es?|ed|ing)|reopen(?:s|ed|ing)?)\b[\s\S]{0,60}\b(trading|services|withdrawals|deposits|operations|swaps)\b/i;
+
+const RECOVERY_PATTERN =
+  /\b(?:returned|recovered|reclaimed|seized|clawed\s+back|given\s+back|rescued)\b[\s\S]{0,60}\b(?:exchange|victims?|users?|owners?|treasury|protocol|platform|wallet|funds?|assets?|crypto|tokens?|usd\d*)\b|\b(?:frozen|stolen|hacked|missing|looted)\b[\s\S]{0,60}\b(?:returned|recovered|reclaimed|seized|released)\b/i;
+
+const NON_CRISIS_CYBER_TEST_PATTERN =
+  /\b(?:hacking\s+test|penetration\s+test|pentest|bug\s+bounty|capture\s+the\s+flag|\bctf\b|cyber(?:security)?\s+(?:test|benchmark|competition|drill|exercise)|vulnerability\s+disclosure)\b/i;
+
+/**
+ * Returns true when a headline/summary is negated, recovered/returned, retrospective/legal,
+ * or a non-crisis cybersecurity benchmark rather than an active market Black Swan.
+ */
+export function shouldSuppressBlackSwan(title: string, body = ''): boolean {
+  const text = `${title}. ${body}`.trim();
+  if (NEGATION_PATTERN.test(text) || NON_CRISIS_CYBER_TEST_PATTERN.test(text)) {
+    return true;
+  }
+  const hasActiveCrisis = ACTIVE_CRISIS_PATTERNS.some((pat) => pat.test(text));
+  if (hasActiveCrisis) {
+    return false;
+  }
+  return (
+    RETROSPECTIVE_OR_LEGAL_PATTERN.test(text) ||
+    SERVICE_RESTORED_PATTERN.test(text) ||
+    RECOVERY_PATTERN.test(text)
+  );
+}
 
 const BULLISH_WEIGHTS: Array<[RegExp, number]> = [
   [/\betf\s+approv(?:ed|al)\b/i, 35],
@@ -98,10 +128,7 @@ export interface LexiconResult {
 export function analyzeArticleLexicon(title: string, body: string): LexiconResult {
   const text = `${title}. ${body}`.trim();
   const negated = NEGATION_PATTERN.test(text);
-  const hasActiveCrisis = ACTIVE_CRISIS_PATTERNS.some((pat) => pat.test(text));
-  const isRetrospectiveOrRecovered =
-    !hasActiveCrisis &&
-    (RETROSPECTIVE_OR_LEGAL_PATTERN.test(text) || SERVICE_RESTORED_PATTERN.test(text));
+  const suppressedBlackSwan = shouldSuppressBlackSwan(title, body);
 
   let rawBlackSwan = false;
   for (const pat of BLACK_SWAN_PATTERNS) {
@@ -110,7 +137,7 @@ export function analyzeArticleLexicon(title: string, body: string): LexiconResul
       break;
     }
   }
-  const isBlackSwan = rawBlackSwan && !negated && !isRetrospectiveOrRecovered;
+  const isBlackSwan = rawBlackSwan && !suppressedBlackSwan;
 
   let score = 0;
   for (const [pat, w] of BULLISH_WEIGHTS) {
@@ -253,7 +280,7 @@ export async function analyzeArticlesBatch(
         model: options.model || 'gemini-3.8-flash',
         store: false,
         system_instruction:
-          'You are an institutional crypto futures quantitative analyst. Score each news item for short-to-intraday Binance USD-M Futures impact (-100 extreme bearish to +100 extreme bullish). Map coins to Binance perpetual symbols like BTCUSDT, ETHUSDT, SOLUSDT, 1000PEPEUSDT, or MARKET for macro/Fed/SEC/market-wide news. Flag isBlackSwan=true only for verified exchange hacks, exploits, delistings, insolvency, or sudden severe trading halts.',
+          'You are an institutional crypto futures quantitative analyst. Score each news item for short-to-intraday Binance USD-M Futures impact (-100 extreme bearish to +100 extreme bullish). Map coins to Binance perpetual symbols like BTCUSDT, ETHUSDT, SOLUSDT, 1000PEPEUSDT, or MARKET for macro/Fed/SEC/market-wide news. Flag isBlackSwan=true only for active, unrecovered verified exchange hacks, exploits, delistings, insolvency, or sudden severe trading halts; never flag Black Swan for recovered/returned funds, legal settlements, restored services, retrospectives, or non-crypto AI/cybersecurity tests.',
         input: JSON.stringify(payload),
         response_format: {
           type: 'text',
@@ -289,6 +316,31 @@ export async function analyzeArticlesBatch(
             ),
           ),
         );
+        const aiIsBlackSwan = Boolean(ai.isBlackSwan);
+        const suppressAiBlackSwan =
+          aiIsBlackSwan &&
+          (shouldSuppressBlackSwan(raw.title, raw.summarySourceText) ||
+            !isCryptoRelevantArticle(raw.title, raw.summarySourceText));
+        const finalIsBlackSwan = aiIsBlackSwan && !suppressAiBlackSwan;
+        const clampedAiScore = clamp(Math.round(ai.score), -100, 100);
+        const finalScore =
+          suppressAiBlackSwan && clampedAiScore <= -60 ? 0 : clampedAiScore;
+        const finalSentiment: SentimentLabel =
+          suppressAiBlackSwan && clampedAiScore <= -60
+            ? 'NEUTRAL'
+            : finalScore >= 15
+              ? 'BULLISH'
+              : finalScore <= -15
+                ? 'BEARISH'
+                : 'NEUTRAL';
+        const finalImpact: NewsImpact = suppressAiBlackSwan
+          ? Math.abs(finalScore) >= 45
+            ? 'HIGH'
+            : Math.abs(finalScore) >= 20
+              ? 'MEDIUM'
+              : 'LOW'
+          : ai.impact;
+
         results.push({
           id: randomUUID(),
           urlHash: raw.urlHash,
@@ -297,10 +349,10 @@ export async function analyzeArticlesBatch(
           url: raw.url,
           publishedAt: raw.publishedAt,
           symbols: normalizedSymbols,
-          sentiment: ai.sentiment,
-          score: clamp(Math.round(ai.score), -100, 100),
-          impact: ai.impact,
-          isBlackSwan: Boolean(ai.isBlackSwan),
+          sentiment: finalSentiment,
+          score: finalScore,
+          impact: finalImpact,
+          isBlackSwan: finalIsBlackSwan,
           summary: ai.summary || raw.title,
           analysisSource: 'GEMINI_AI',
           createdAt: nowMs,

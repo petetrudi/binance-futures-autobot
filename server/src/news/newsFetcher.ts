@@ -52,7 +52,7 @@ const MACRO_REGEX =
   /\b(fed|fomc|cpi|inflation|powell|interest\s*rate|sec|etf|treasury|tariff|trump|recession|binance|crypto\s*market|stablecoin|tether|usdt)\b/i;
 
 const CRYPTO_RELEVANCE_REGEX =
-  /\b(crypto(?:currency|currencies)?|bitcoin|btc|ethereum|ether|eth|altcoin|defi|blockchain|web3|stablecoin|tether|usdt|usdc|binance|coinbase|bybit|okx|kraken|hyperliquid|bitget|deribit|perp(?:etual)?|futures|open\s*interest|funding\s*rate|etf|spot\s*etf|sec\b|cftc|fomc|fed\b|cpi|ppi|powell|interest\s*rate|rate\s*(?:cut|hike)|inflation|treasury|token|memecoin|layer[\s-]?[12]|rollup|validator|staking|airdrop|on[\s-]?chain|lending\s*pool|dex\b|cex\b|whale|hack(?:ed|ing)?|exploit(?:ed)?|delist(?:ed|ing)?|insolven(?:t|cy)|bankrupt(?:cy)?)\b/i;
+  /\b(crypto(?:currency|currencies)?|bitcoin|btc|ethereum|ether|eth|altcoin|defi|blockchain|web3|stablecoin|tether|usdt|usdc|binance|coinbase|bybit|okx|kraken|hyperliquid|bitget|deribit|perp(?:etual)?|futures|open\s*interest|funding\s*rate|etf|spot\s*etf|sec\b|cftc|fomc|fed\b|cpi|ppi|powell|interest\s*rate|rate\s*(?:cut|hike)|inflation|treasury|token|memecoin|layer[\s-]?[12]|rollup|validator|staking|airdrop|on[\s-]?chain|lending\s*pool|dex\b|cex\b|whale|smart[\s-]?contract|wallet[\s-]?drain(?:ed)?|crypto[\s-]?exchange|bridge[\s-]?(?:hack|exploit)|exchange[\s-]?(?:hack|exploit|delist(?:ed|ing)?|insolven(?:t|cy)|bankrupt(?:cy)?)|withdrawals?\s+(?:halted|suspended|paused|frozen))\b/i;
 
 const URGENT_CATALYST_REGEX =
   /\b(etf|fed\b|fomc|cpi|ppi|powell|rate\s*(?:cut|hike)|sec\s+sues|hack(?:ed|ing)?|exploit(?:ed)?|delist(?:ed|ing)?|bankrupt(?:cy)?|insolven(?:t|cy)|funds\s+frozen|emergency\s+halt)\b/i;
@@ -127,6 +127,7 @@ export function isCryptoRelevantArticle(title: string, body = ''): boolean {
  * Returns true when an article mentions a tracked coin or a high-urgency macro/risk catalyst.
  */
 export function isUrgentCryptoCatalyst(title: string, body = ''): boolean {
+  if (!isCryptoRelevantArticle(title, body)) return false;
   const text = `${title} ${body}`;
   return COIN_KEYWORD_MAP.some(([pat]) => pat.test(text)) || URGENT_CATALYST_REGEX.test(text);
 }

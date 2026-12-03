@@ -91,6 +91,18 @@ describe('News fetcher and sentiment intelligence', () => {
       'Suspicious outflows prompt immediate withdrawal freeze.',
     );
     expect(activeHack.isBlackSwan).toBe(true);
+
+    const recoveredFunds = analyzeArticleLexicon(
+      'Frozen USD1 from Binance hack returned to exchange',
+      'Authorities and investigators coordinated the return of previously frozen assets.',
+    );
+    expect(recoveredFunds.isBlackSwan).toBe(false);
+
+    const cyberBenchmark = analyzeArticleLexicon(
+      'OpenAI’s GPT-6.2 Astra Cracked the UK’s Toughest Hacking Test in Five Hours for $50',
+      'AI model passed a cybersecurity capture-the-flag benchmark.',
+    );
+    expect(cyberBenchmark.isBlackSwan).toBe(false);
   });
 
   it('aggregates coin-specific and macro news with exponential time decay', () => {
@@ -228,6 +240,43 @@ describe('News fetcher and sentiment intelligence', () => {
     expect(onError).toHaveBeenCalledTimes(1);
     expect(fallback[0].analysisSource).toBe('LEXICON');
     expect(fallback[0].symbols).toContain('ETHUSDT');
+
+    // Gemini AI hallucinations flagging returned/recovered funds as Black Swan must be suppressed deterministically
+    const geminiFalseBsClient = {
+      interactions: {
+        create: vi.fn().mockResolvedValue({
+          output_text: JSON.stringify({
+            items: [
+              {
+                index: 0,
+                symbols: ['MARKET'],
+                sentiment: 'BEARISH',
+                score: -80,
+                impact: 'CRITICAL',
+                isBlackSwan: true,
+                summary: 'CRITICAL RISK: Frozen USD1 returned to Binance',
+              },
+            ],
+          }),
+        }),
+      },
+    };
+    const filteredAi = await analyzeArticlesBatch(
+      [
+        {
+          urlHash: 'u-ret',
+          source: 'CoinTelegraph',
+          title: 'Frozen USD1 from Binance hack returned to exchange',
+          url: 'https://example.com/returned',
+          publishedAt: now,
+          summarySourceText: 'Previously frozen funds were returned.',
+        },
+      ],
+      { geminiClient: geminiFalseBsClient as never, model: 'gemini-3.8-flash' },
+    );
+    expect(filteredAi[0].isBlackSwan).toBe(false);
+    expect(filteredAi[0].score).toBe(0);
+    expect(filteredAi[0].impact).toBe('LOW');
   });
 
   it('filters out off-topic non-crypto articles while retaining crypto and macro catalysts', () => {
@@ -247,6 +296,12 @@ describe('News fetcher and sentiment intelligence', () => {
       isCryptoRelevantArticle(
         "Nvidia's Jensen Huang Tells Congress He Didn't Believe Alice Huang Was a Chinese Spy",
         'Chipmaker CEO discusses semiconductor export policy.',
+      ),
+    ).toBe(false);
+    expect(
+      isCryptoRelevantArticle(
+        'OpenAI’s GPT-6.2 Astra Cracked the UK’s Toughest Hacking Test in Five Hours for $50',
+        'AI benchmark evaluates automated penetration testing speed.',
       ),
     ).toBe(false);
 

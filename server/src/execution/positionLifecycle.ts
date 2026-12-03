@@ -131,6 +131,7 @@ export function evaluatePositionTick(
   newsContext: CoinNewsContext | null,
   nowMs: number,
   strategyConfig: StrategyConfig = DEFAULT_STRATEGY_CONFIG,
+  tickSize = 0,
 ): LifecycleDecision {
   const isLong = position.side === 'LONG';
   const peakPrice = isLong
@@ -206,9 +207,15 @@ export function evaluatePositionTick(
       const candidateBeSl = isLong
         ? position.entryPrice * (1 + beBuffer)
         : position.entryPrice * (1 - beBuffer);
-      const needsBeLock = isLong
-        ? position.stopLoss < position.entryPrice * 1.0008
-        : position.stopLoss > position.entryPrice * 0.9992;
+      // Account for coarse symbol tickSize rounding (e.g. WLFIUSDT) so SL rounded to entry doesn't re-trigger every 2s
+      const tickTolerance = tickSize > 0 ? tickSize * 0.6 : 0;
+      const alreadyAtOrBeyondBe = isLong
+        ? position.stopLoss >= position.entryPrice - tickTolerance &&
+          position.stopLoss >= candidateBeSl - tickTolerance
+        : position.stopLoss <= position.entryPrice + tickTolerance &&
+          position.stopLoss <= candidateBeSl + tickTolerance;
+      const needsBeLock = !alreadyAtOrBeyondBe &&
+        (isLong ? position.stopLoss < position.entryPrice : position.stopLoss > position.entryPrice);
       if (needsBeLock) {
         return {
           type: 'UPDATE_TRAILING_SL',

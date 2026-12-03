@@ -327,9 +327,10 @@ export class PaperBroker implements ExecutionBroker {
     filter: SymbolFilter,
     activateTrailing = true,
   ): Promise<Position> {
+    const formattedSl = formatPrice(newStopLoss, filter);
     const updated: Position = {
       ...position,
-      stopLoss: formatPrice(newStopLoss, filter),
+      stopLoss: formattedSl === position.stopLoss ? position.stopLoss : formattedSl,
       peakPrice: newPeakPrice,
       trailingActive: position.trailingActive || activateTrailing,
     };
@@ -779,6 +780,18 @@ export class BinanceFuturesBroker implements ExecutionBroker {
     const now = Date.now();
     const closeSide = position.side === 'LONG' ? 'SELL' : 'BUY';
     const formattedSl = formatPrice(newStopLoss, filter);
+
+    // Avoid redundant cancel+replace exchange calls when tickSize rounds SL to the existing price
+    if (formattedSl === position.stopLoss && position.slOrderId) {
+      const updated: Position = {
+        ...position,
+        peakPrice: newPeakPrice,
+        trailingActive: position.trailingActive || activateTrailing,
+      };
+      this.db.upsertPosition(updated);
+      return updated;
+    }
+
     if (position.slOrderId) {
       await this.client.cancelOrder(position.symbol, position.slOrderId);
     }

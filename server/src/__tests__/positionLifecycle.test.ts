@@ -207,6 +207,29 @@ describe('Position lifecycle 3-TP state machine', () => {
       DEFAULT_STRATEGY_CONFIG,
     );
     expect(afterLock.type).toBe('HOLD');
+
+    // Coarse tickSize (e.g. WLFIUSDT 0.0001 rounding BE SL back to 0.0132 entryPrice) must NOT loop every tick
+    const wlfiShort = makePosition({
+      symbol: 'WLFIUSDT',
+      side: 'SHORT',
+      entryPrice: 0.0132,
+      markPrice: 0.0129,
+      stopLoss: 0.0132,
+      takeProfit1: 0.0129,
+      takeProfit2: 0.0127,
+      takeProfit3: 0.0124,
+      peakPrice: 0.01295,
+    });
+    const wlfiTick = evaluatePositionTick(
+      wlfiShort,
+      0.01295,
+      0.0002,
+      NEUTRAL_NEWS,
+      1_070_000,
+      DEFAULT_STRATEGY_CONFIG,
+      0.0001,
+    );
+    expect(wlfiTick.type).toBe('HOLD');
   });
 
   it('triggers CLOSE_SL when stop-loss is breached', () => {

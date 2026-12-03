@@ -406,11 +406,13 @@ export function analyzeMultiTimeframe(
 
   const isFlashDumpBounce =
     regime !== 'HIGH_VOLATILITY_CHOP' &&
-    !(trend4h === 'BEARISH' && trend1h === 'BEARISH' && (rsi14 > 20 || volRatio < 1.5)) &&
+    trend4h !== 'BEARISH' &&
+    trend1h !== 'BEARISH' &&
+    (!bearishRibbon || ema50 >= ema200) &&
     rsi14 <= 30 &&
     price <= bb.middle &&
     (ema9 - price > safeAtr * 1.6 || (lastCandle !== undefined && ema9 - lastCandle.low > safeAtr * 2.5)) &&
-    (priceAction.bias === 'BULLISH' || rsiDiv === 'BULLISH');
+    (priceAction.bias === 'BULLISH' || (rsiDiv === 'BULLISH' && volRatio >= 1.3));
 
   if (isBullishRangeBounce) {
     score = Math.max(score, 68);
