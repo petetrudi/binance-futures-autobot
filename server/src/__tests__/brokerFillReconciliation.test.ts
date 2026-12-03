@@ -7,6 +7,7 @@ import {
 } from '@bot/shared';
 import { BotDatabase } from '../db/database.js';
 import { BinanceFuturesBroker } from '../execution/broker.js';
+import { BinanceFuturesClient } from '../market/binanceClient.js';
 
 const BTC_FILTER: SymbolFilter = {
   symbol: 'BTCUSDT',
@@ -275,5 +276,65 @@ describe('BinanceFuturesBroker fill reconciliation', () => {
     expect(mockClient.placeConditionalCloseOrder).toHaveBeenCalledTimes(2);
 
     db.close();
+  });
+
+  it('routes conditional STOP_MARKET orders through Binance Futures Algo Order API (/fapi/v1/algoOrder)', async () => {
+    const client = new BinanceFuturesClient({
+      mode: 'TESTNET',
+      apiKey: 'test-key',
+      apiSecret: 'test-secret',
+    });
+
+    const requestedUrls: string[] = [];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      requestedUrls.push(url);
+      if (url.includes('/fapi/v1/time')) {
+        return new Response(JSON.stringify({ serverTime: Date.now() }), { status: 200 });
+      }
+      if (url.includes('/fapi/v1/algoOrder')) {
+        return new Response(JSON.stringify({ algoId: 2146760, clientAlgoId: 'bot_sl_1' }), {
+          status: 200,
+        });
+      }
+      if (url.includes('/fapi/v1/openAlgoOrders')) {
+        return new Response(
+          JSON.stringify([
+            {
+              algoId: 2146760,
+              symbol: 'BTCUSDT',
+              orderType: 'STOP_MARKET',
+              side: 'SELL',
+              triggerPrice: '59400',
+              reduceOnly: false,
+              closePosition: true,
+            },
+          ]),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify([]), { status: 200 });
+    });
+
+    try {
+      const algoId = await client.placeConditionalCloseOrder({
+        symbol: 'BTCUSDT',
+        side: 'SELL',
+        type: 'STOP_MARKET',
+        stopPrice: 59_400,
+        clientOrderId: 'bot_sl_1',
+      });
+      expect(algoId).toBe('2146760');
+      const algoReq = requestedUrls.find((u) => u.includes('/fapi/v1/algoOrder'));
+      expect(algoReq).toContain('algoType=CONDITIONAL');
+      expect(algoReq).toContain('triggerPrice=59400');
+
+      const openOrders = await client.getOpenOrders('BTCUSDT');
+      expect(openOrders.some((o) => o.orderId === '2146760' && o.type === 'STOP_MARKET')).toBe(
+        true,
+      );
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

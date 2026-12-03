@@ -1129,9 +1129,12 @@ export class BinanceFuturesBroker implements ExecutionBroker {
         clientOrderId,
       });
     } catch (err) {
-      this.onWarn?.('Broker', `Failed to place STOP_MARKET SL on ${symbol} @ ${stopPrice}`, {
-        error: err instanceof Error ? err.message : String(err),
-      });
+      const msg = err instanceof Error ? err.message : String(err);
+      this.onWarn?.(
+        'Broker',
+        `Failed to place STOP_MARKET SL on ${symbol} @ ${stopPrice}: ${msg}`,
+        { error: msg },
+      );
       return null;
     }
   }

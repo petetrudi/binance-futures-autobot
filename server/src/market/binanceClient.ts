@@ -633,21 +633,35 @@ export class BinanceFuturesClient {
   }): Promise<string> {
     const data = await this.signedRequest<Record<string, unknown>>(
       'POST',
-      '/fapi/v1/order',
+      '/fapi/v1/algoOrder',
       {
+        algoType: 'CONDITIONAL',
         symbol: params.symbol,
         side: params.side,
         type: params.type,
-        stopPrice: params.stopPrice,
+        triggerPrice: params.stopPrice,
         closePosition: 'true',
         workingType: 'MARK_PRICE',
-        newClientOrderId: params.clientOrderId,
+        clientAlgoId: params.clientOrderId,
       },
     );
-    return String(data.orderId ?? '');
+    const nested =
+      typeof data.data === 'object' && data.data !== null
+        ? (data.data as Record<string, unknown>)
+        : undefined;
+    return String(data.algoId ?? nested?.algoId ?? data.orderId ?? '');
   }
 
   async cancelOrder(symbol: string, orderId: string): Promise<void> {
+    try {
+      await this.signedRequest('DELETE', '/fapi/v1/algoOrder', {
+        symbol,
+        algoId: orderId,
+      });
+      return;
+    } catch {
+      // Fall back to standard order endpoint for legacy non-algo IDs
+    }
     try {
       await this.signedRequest('DELETE', '/fapi/v1/order', { symbol, orderId });
     } catch {
@@ -656,12 +670,11 @@ export class BinanceFuturesClient {
   }
 
   async cancelAllOpenOrders(symbol: string): Promise<void> {
-    try {
-      await this.signedRequest('DELETE', '/fapi/v1/allOpenOrders', { symbol });
-      this.invalidateAccountCaches();
-    } catch {
-      // Ignore if none open
-    }
+    await Promise.allSettled([
+      this.signedRequest('DELETE', '/fapi/v1/allOpenOrders', { symbol }),
+      this.signedRequest('DELETE', '/fapi/v1/algoOpenOrders', { symbol }),
+    ]);
+    this.invalidateAccountCaches();
   }
 
   async getAccountInfo(): Promise<BinanceAccountInfo> {
@@ -754,19 +767,54 @@ export class BinanceFuturesClient {
   }
 
   async getOpenOrders(symbol?: string): Promise<BinanceOpenOrder[]> {
-    const rows = await this.signedRequest<Array<Record<string, unknown>>>(
-      'GET',
-      '/fapi/v1/openOrders',
-      symbol ? { symbol: symbol.toUpperCase() } : {},
-    );
-    return rows.map((r) => ({
-      orderId: String(r.orderId ?? ''),
-      symbol: String(r.symbol ?? ''),
-      type: String(r.type ?? ''),
-      side: r.side === 'SELL' ? 'SELL' : 'BUY',
-      stopPrice: Number(r.stopPrice ?? 0),
-      reduceOnly: Boolean(r.reduceOnly),
-      closePosition: Boolean(r.closePosition),
-    }));
+    const params = symbol ? { symbol: symbol.toUpperCase() } : {};
+    const [stdRes, algoRes] = await Promise.allSettled([
+      this.signedRequest<Array<Record<string, unknown>>>('GET', '/fapi/v1/openOrders', params),
+      this.signedRequest<Array<Record<string, unknown>> | { orders?: Array<Record<string, unknown>> }>(
+        'GET',
+        '/fapi/v1/openAlgoOrders',
+        params,
+      ),
+    ]);
+
+    const combined: BinanceOpenOrder[] = [];
+    if (stdRes.status === 'fulfilled' && Array.isArray(stdRes.value)) {
+      for (const r of stdRes.value) {
+        combined.push({
+          orderId: String(r.orderId ?? ''),
+          symbol: String(r.symbol ?? ''),
+          type: String(r.type ?? ''),
+          side: r.side === 'SELL' ? 'SELL' : 'BUY',
+          stopPrice: Number(r.stopPrice ?? 0),
+          reduceOnly: Boolean(r.reduceOnly),
+          closePosition: Boolean(r.closePosition),
+        });
+      }
+    }
+
+    if (algoRes.status === 'fulfilled') {
+      const algoRows = Array.isArray(algoRes.value)
+        ? algoRes.value
+        : Array.isArray(algoRes.value?.orders)
+          ? algoRes.value.orders
+          : [];
+      for (const r of algoRows) {
+        combined.push({
+          orderId: String(r.algoId ?? r.orderId ?? ''),
+          symbol: String(r.symbol ?? ''),
+          type: String(r.orderType ?? r.type ?? ''),
+          side: r.side === 'SELL' ? 'SELL' : 'BUY',
+          stopPrice: Number(r.triggerPrice ?? r.stopPrice ?? 0),
+          reduceOnly: Boolean(r.reduceOnly),
+          closePosition: Boolean(r.closePosition),
+        });
+      }
+    }
+
+    if (stdRes.status === 'rejected' && algoRes.status === 'rejected') {
+      throw stdRes.reason;
+    }
+
+    return combined;
   }
 }
