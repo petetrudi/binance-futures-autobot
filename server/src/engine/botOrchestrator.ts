@@ -91,11 +91,17 @@ export class BotOrchestrator extends EventEmitter {
   private scannerInProgress = false;
   private newsRefreshInProgress = false;
   private tickInProgress = false;
+  private watchdogInProgress = false;
+  private lastScanStartedAt = 0;
+  private lastTickStartedAt = 0;
+  private lastWatchdogAt: number | null = null;
   private readonly startedAt = Date.now();
 
   private positionTimer: NodeJS.Timeout | null = null;
   private scanTimer: NodeJS.Timeout | null = null;
   private newsTimer: NodeJS.Timeout | null = null;
+  private watchdogTimer: NodeJS.Timeout | null = null;
+  private watchdogInitialTimer: NodeJS.Timeout | null = null;
 
   constructor(
     private readonly db: BotDatabase,
@@ -141,7 +147,9 @@ export class BotOrchestrator extends EventEmitter {
 
   private createBroker(mode: TradingMode): ExecutionBroker {
     if (mode === 'TESTNET' || mode === 'LIVE') {
-      return new BinanceFuturesBroker(mode, this.db, this.binanceClient);
+      return new BinanceFuturesBroker(mode, this.db, this.binanceClient, (mod, msg, meta) => {
+        this.log('WARN', mod, msg, meta ?? null);
+      });
     }
     return new PaperBroker(this.db);
   }
@@ -213,15 +221,27 @@ export class BotOrchestrator extends EventEmitter {
     this.newsTimer = setInterval(() => {
       void this.refreshNews();
     }, newsMs);
+
+    // 6-hour automated health audit + self-healing watchdog (plus initial check 3m after boot)
+    this.watchdogTimer = setInterval(() => {
+      void this.runHealthWatchdog('SCHEDULED');
+    }, 6 * 3_600_000);
+    this.watchdogInitialTimer = setTimeout(() => {
+      void this.runHealthWatchdog('STARTUP');
+    }, 3 * 60_000);
   }
 
   private clearTimers(): void {
     if (this.positionTimer) clearInterval(this.positionTimer);
     if (this.scanTimer) clearInterval(this.scanTimer);
     if (this.newsTimer) clearInterval(this.newsTimer);
+    if (this.watchdogTimer) clearInterval(this.watchdogTimer);
+    if (this.watchdogInitialTimer) clearTimeout(this.watchdogInitialTimer);
     this.positionTimer = null;
     this.scanTimer = null;
     this.newsTimer = null;
+    this.watchdogTimer = null;
+    this.watchdogInitialTimer = null;
   }
 
   async shutdown(): Promise<void> {
@@ -342,6 +362,7 @@ export class BotOrchestrator extends EventEmitter {
     }
 
     this.scannerInProgress = true;
+    this.lastScanStartedAt = Date.now();
     try {
       let tickers = this.marketStream.getAllTickers();
       if (tickers.length === 0) {
@@ -456,34 +477,48 @@ export class BotOrchestrator extends EventEmitter {
               });
 
               if (riskEval.approved) {
-                const opened = await this.broker.openPosition(
-                  signal,
-                  riskEval,
-                  filter,
-                  this.riskConfig,
-                );
-                openedThisCycleBySide[signal.action] += 1;
-                signal = { ...signal, executed: true };
-                this.log(
-                  'SUCCESS',
-                  'Execution',
-                  `Opened ${opened.side} ${opened.symbol} @ ${opened.entryPrice} (${opened.quantity} qty, ${opened.leverage}x)`,
-                  {
-                    positionId: opened.id,
-                    stopLoss: opened.stopLoss,
-                    tp1: opened.takeProfit1,
-                    tp2: opened.takeProfit2,
-                    tp3: opened.takeProfit3,
-                  },
-                );
-                void this.telegram.sendAlert(`OPEN ${opened.side} ${opened.symbol}`, [
-                  `Mode: ${this.mode} (${opened.leverage}x Isolated)`,
-                  `Entry: ${opened.entryPrice}`,
-                  `Qty: ${opened.quantity}`,
-                  `SL: ${opened.stopLoss} | TP1: ${opened.takeProfit1} | TP2: ${opened.takeProfit2} | TP3: ${opened.takeProfit3}`,
-                  `Confidence: ${signal.confidence}%`,
-                ]);
-                this.emitSnapshotUpdate();
+                try {
+                  const opened = await this.broker.openPosition(
+                    signal,
+                    riskEval,
+                    filter,
+                    this.riskConfig,
+                  );
+                  openedThisCycleBySide[signal.action] += 1;
+                  signal = { ...signal, executed: true };
+                  this.log(
+                    'SUCCESS',
+                    'Execution',
+                    `Opened ${opened.side} ${opened.symbol} @ ${opened.entryPrice} (${opened.quantity} qty, ${opened.leverage}x)`,
+                    {
+                      positionId: opened.id,
+                      stopLoss: opened.stopLoss,
+                      tp1: opened.takeProfit1,
+                      tp2: opened.takeProfit2,
+                      tp3: opened.takeProfit3,
+                    },
+                  );
+                  void this.telegram.sendAlert(`OPEN ${opened.side} ${opened.symbol}`, [
+                    `Mode: ${this.mode} (${opened.leverage}x Isolated)`,
+                    `Entry: ${opened.entryPrice}`,
+                    `Qty: ${opened.quantity}`,
+                    `SL: ${opened.stopLoss} | TP1: ${opened.takeProfit1} | TP2: ${opened.takeProfit2} | TP3: ${opened.takeProfit3}`,
+                    `Confidence: ${signal.confidence}%`,
+                  ]);
+                  this.emitSnapshotUpdate();
+                } catch (execErr) {
+                  const msg = execErr instanceof Error ? execErr.message : String(execErr);
+                  signal = {
+                    ...signal,
+                    vetoReasons: [...signal.vetoReasons, `Execution: ${msg}`],
+                  };
+                  this.log(
+                    'ERROR',
+                    'Execution',
+                    `Failed to open ${signal.action} ${candidate.symbol}: ${msg}`,
+                    { maxQty: filter.maxQty, quantity: riskEval.quantity },
+                  );
+                }
               } else if (riskEval.rejectionReason) {
                 signal = {
                   ...signal,
@@ -583,6 +618,7 @@ export class BotOrchestrator extends EventEmitter {
   async monitorPositionsTick(): Promise<void> {
     if (this.tickInProgress) return;
     this.tickInProgress = true;
+    this.lastTickStartedAt = Date.now();
     try {
       const now = Date.now();
       if (
@@ -666,20 +702,22 @@ export class BotOrchestrator extends EventEmitter {
             riskConfig: this.riskConfig,
             reason: decision.reason,
           });
-          const slDesc =
-            stage === 'TP1'
-              ? `Break-Even (${updated.stopLoss})`
-              : `TP1 (${updated.stopLoss}) + Trailing`;
-          this.log(
-            'SUCCESS',
-            'Position',
-            `${stage} partial close on ${pos.symbol}: SL moved to ${slDesc}`,
-          );
-          void this.telegram.sendAlert(`PARTIAL ${stage} ${pos.symbol}`, [
-            `Price: ${markPrice}`,
-            `SL moved to ${slDesc}`,
-            `Remaining Qty: ${updated.remainingQuantity}`,
-          ]);
+          if (updated.status === 'OPEN') {
+            const slDesc =
+              stage === 'TP1'
+                ? `Break-Even (${updated.stopLoss})`
+                : `TP1 (${updated.stopLoss}) + Trailing`;
+            this.log(
+              'SUCCESS',
+              'Position',
+              `${stage} partial close on ${pos.symbol}: SL moved to ${slDesc}`,
+            );
+            void this.telegram.sendAlert(`PARTIAL ${stage} ${pos.symbol}`, [
+              `Price: ${markPrice}`,
+              `SL moved to ${slDesc}`,
+              `Remaining Qty: ${updated.remainingQuantity}`,
+            ]);
+          }
           this.emitSnapshotUpdate();
         } else if (decision.type === 'UPDATE_TRAILING_SL') {
           const updated = await this.broker.updateStopLoss(
@@ -1179,5 +1217,239 @@ export class BotOrchestrator extends EventEmitter {
       logs: this.db.getRecentLogs(100),
       settings: this.getSettingsView(),
     };
+  }
+
+  /**
+   * 6-hour automated health check & self-healing watchdog:
+   * detects stuck locks, WS disconnects, exchange drift, missing STOP_MARKET SLs,
+   * news Black Swan false positives, and notifies Telegram with auto-repaired status.
+   */
+  async runHealthWatchdog(
+    trigger: 'SCHEDULED' | 'STARTUP' | 'MANUAL' = 'MANUAL',
+  ): Promise<{
+    trigger: 'SCHEDULED' | 'STARTUP' | 'MANUAL';
+    checkedAt: number;
+    healthy: boolean;
+    issuesFound: string[];
+    fixesApplied: string[];
+    openPositions: number;
+    protectedStopLosses: number;
+  }> {
+    const now = Date.now();
+    if (this.watchdogInProgress) {
+      return {
+        trigger,
+        checkedAt: now,
+        healthy: true,
+        issuesFound: [],
+        fixesApplied: [],
+        openPositions: this.db.getOpenPositions(this.mode).length,
+        protectedStopLosses: 0,
+      };
+    }
+
+    this.watchdogInProgress = true;
+    const issuesFound: string[] = [];
+    const fixesApplied: string[] = [];
+
+    try {
+      // 1. Stuck async lock recovery
+      if (
+        this.scannerInProgress &&
+        this.lastScanStartedAt > 0 &&
+        now - this.lastScanStartedAt > 10 * 60_000
+      ) {
+        issuesFound.push('Scanner loop lock stuck > 10m');
+        this.scannerInProgress = false;
+        fixesApplied.push('Reset stuck scannerInProgress lock');
+      }
+      if (
+        this.tickInProgress &&
+        this.lastTickStartedAt > 0 &&
+        now - this.lastTickStartedAt > 2 * 60_000
+      ) {
+        issuesFound.push('Position tick lock stuck > 2m');
+        this.tickInProgress = false;
+        fixesApplied.push('Reset stuck tickInProgress lock');
+      }
+
+      // 2. WebSocket market stream health check
+      if (!this.marketStream.isConnected()) {
+        issuesFound.push('Binance WebSocket stream disconnected');
+        try {
+          this.marketStream.stop();
+          await this.marketStream.start();
+          fixesApplied.push('Restarted Binance WebSocket market stream');
+        } catch (err) {
+          issuesFound.push(
+            `WebSocket restart failed: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+
+      // 3. Exchange filters check
+      if (this.exchangeFilters.size === 0) {
+        issuesFound.push('Exchange symbol precision filters empty');
+        try {
+          this.exchangeFilters = await this.binanceClient.getExchangeFilters();
+          this.perpetualSymbols = new Set(this.exchangeFilters.keys());
+          if (this.exchangeFilters.size > 0) {
+            fixesApplied.push(`Reloaded ${this.exchangeFilters.size} exchange symbol filters`);
+          }
+        } catch {
+          // Will retry next scan/watchdog cycle
+        }
+      }
+
+      // 4. Exchange vs DB reconciliation
+      if (
+        this.mode !== 'PAPER' &&
+        this.broker.reconcileStartup &&
+        !this.binanceClient.isSignedRateLimited()
+      ) {
+        const beforeOpen = this.db.getOpenPositions(this.mode).length;
+        try {
+          await this.broker.reconcileStartup();
+          const afterOpen = this.db.getOpenPositions(this.mode).length;
+          if (afterOpen !== beforeOpen) {
+            issuesFound.push(`Exchange position drift (${beforeOpen} -> ${afterOpen})`);
+            fixesApplied.push('Synced DB positions with Binance exchange');
+            this.emitSnapshotUpdate();
+          }
+        } catch (err) {
+          issuesFound.push(
+            `Exchange reconciliation error: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+
+      // 5. Verify STOP_MARKET SL order exists on exchange for every OPEN position
+      const openPositions = this.db.getOpenPositions(this.mode);
+      let protectedStopLosses = 0;
+      if (openPositions.length > 0 && this.mode === 'PAPER') {
+        protectedStopLosses = openPositions.length;
+      } else if (
+        openPositions.length > 0 &&
+        this.broker.verifyAndRepairStopLoss &&
+        !this.binanceClient.isSignedRateLimited()
+      ) {
+        let openSlIds: Set<string> | undefined;
+        try {
+          const openOrders = await this.binanceClient.getOpenOrders();
+          openSlIds = new Set(
+            openOrders
+              .filter((o) => o.type === 'STOP_MARKET')
+              .map((o) => o.orderId),
+          );
+        } catch {
+          // Proceed checking local slOrderId presence if openOrders query fails
+        }
+
+        for (const pos of openPositions) {
+          const curPx = this.marketStream.getMarkPrice(pos.symbol) ?? pos.markPrice;
+          const filter = this.getFilter(pos.symbol, curPx);
+          const status = await this.broker.verifyAndRepairStopLoss(
+            pos,
+            filter,
+            curPx,
+            openSlIds,
+          );
+          if (status === 'OK') {
+            protectedStopLosses += 1;
+          } else if (status === 'REPAIRED') {
+            protectedStopLosses += 1;
+            issuesFound.push(`Missing STOP_MARKET SL on ${pos.symbol}`);
+            fixesApplied.push(`Re-placed STOP_MARKET SL on ${pos.symbol} @ ${pos.stopLoss}`);
+          } else if (status === 'SL_ALREADY_BREACHED') {
+            issuesFound.push(`${pos.symbol} markPrice ${curPx} already past SL ${pos.stopLoss}`);
+            await this.closePositionInternal(
+              pos,
+              'CLOSE_SL',
+              curPx,
+              `Watchdog emergency SL close at ${curPx}`,
+            );
+            fixesApplied.push(`Closed breached ${pos.symbol} position at ${curPx}`);
+          } else {
+            issuesFound.push(
+              `Unable to place STOP_MARKET SL on ${pos.symbol} (2s local monitor active)`,
+            );
+          }
+        }
+      }
+
+      // 6. News hygiene & stale feed refresh
+      const newsCleanup = this.db.sanitizeStoredNews();
+      if (newsCleanup.deletedNonCrypto > 0 || newsCleanup.fixedBlackSwans > 0) {
+        issuesFound.push(
+          `News hygiene drift (${newsCleanup.deletedNonCrypto} non-crypto, ${newsCleanup.fixedBlackSwans} false Black Swan)`,
+        );
+        fixesApplied.push('Sanitized stored news & downgraded false Black Swans');
+      }
+      if (!this.lastNewsRefreshAt || now - this.lastNewsRefreshAt > 30 * 60_000) {
+        await this.refreshNews();
+      }
+
+      // 7. Circuit breaker & summary check
+      const finalOpen = this.db.getOpenPositions(this.mode);
+      const account = await this.broker.getAccountSummary(finalOpen, this.riskConfig);
+      if (account.circuitBreakerTripped && this.running) {
+        this.running = false;
+        issuesFound.push(`Circuit breaker tripped (${account.dailyPnlPct.toFixed(2)}%) while running`);
+        fixesApplied.push('Paused auto-trading to enforce Daily Loss Guard');
+      }
+
+      const healthy = issuesFound.length === 0 || fixesApplied.length >= issuesFound.length;
+      const statusLabel =
+        issuesFound.length === 0
+          ? 'ALL HEALTHY'
+          : healthy
+            ? `AUTO-REPAIRED (${fixesApplied.length}/${issuesFound.length})`
+            : `ATTENTION NEEDED (${fixesApplied.length}/${issuesFound.length} fixed)`;
+
+      this.log(
+        issuesFound.length === 0 ? 'INFO' : healthy ? 'SUCCESS' : 'WARN',
+        'Watchdog',
+        `[${trigger}] 6H Health Check: ${statusLabel} | Equity ${account.totalEquity.toFixed(2)} USDT | Open ${finalOpen.length} (SL protected: ${protectedStopLosses})`,
+        issuesFound.length > 0 ? { issuesFound, fixesApplied } : null,
+      );
+
+      const shouldNotifyTelegram =
+        trigger === 'SCHEDULED' ||
+        trigger === 'MANUAL' ||
+        issuesFound.length > 0;
+
+      if (shouldNotifyTelegram) {
+        const lines = [
+          `Trigger: ${trigger} | Status: ${statusLabel}`,
+          `Engine: ${this.running ? 'RUNNING' : 'PAUSED'} (${this.mode}) | WS: ${this.marketStream.isConnected() ? 'Connected' : 'Disconnected'}`,
+          `Equity: $${account.totalEquity.toFixed(2)} | Daily PnL: ${account.dailyPnl >= 0 ? '+' : ''}$${account.dailyPnl.toFixed(2)} (${account.dailyPnlPct.toFixed(2)}%)`,
+          `Win Rate: ${account.winRatePct.toFixed(1)}% | PF: ${account.profitFactor.toFixed(2)} | Open: ${finalOpen.length} (SL: ${protectedStopLosses})`,
+        ];
+        if (issuesFound.length > 0) {
+          lines.push(`Issues: ${issuesFound.join('; ')}`);
+        }
+        if (fixesApplied.length > 0) {
+          lines.push(`Auto-Fixed: ${fixesApplied.join('; ')}`);
+        }
+        void this.telegram.sendAlert('6H WATCHDOG HEALTH CHECK', lines);
+      }
+
+      this.lastWatchdogAt = now;
+      if (fixesApplied.length > 0) {
+        this.emitSnapshotUpdate();
+      }
+
+      return {
+        trigger,
+        checkedAt: now,
+        healthy,
+        issuesFound,
+        fixesApplied,
+        openPositions: finalOpen.length,
+        protectedStopLosses,
+      };
+    } finally {
+      this.watchdogInProgress = false;
+    }
   }
 }

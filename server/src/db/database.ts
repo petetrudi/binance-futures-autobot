@@ -355,43 +355,7 @@ export class BotDatabase {
 
     const migratedCleanNews = this.getSetting<boolean>('migrated_clean_news_v3', false);
     if (!migratedCleanNews) {
-      const newsRows = this.db
-        .prepare(
-          'SELECT id, title, summary, is_black_swan, analysis_source FROM news_items',
-        )
-        .all() as Array<{
-        id: string;
-        title: string;
-        summary: string;
-        is_black_swan: number;
-        analysis_source: string;
-      }>;
-
-      const deleteStmt = this.db.prepare('DELETE FROM news_items WHERE id = ?');
-      const updateStmt = this.db.prepare(
-        'UPDATE news_items SET sentiment = ?, score = ?, impact = ?, is_black_swan = ?, summary = ? WHERE id = ?',
-      );
-
-      for (const row of newsRows) {
-        if (!isCryptoRelevantArticle(row.title, row.summary)) {
-          deleteStmt.run(row.id);
-          continue;
-        }
-        if (row.is_black_swan === 1) {
-          const suppressed = shouldSuppressBlackSwan(row.title, row.summary);
-          const rescored = analyzeArticleLexicon(row.title, '');
-          if (suppressed || (row.analysis_source === 'LEXICON' && !rescored.isBlackSwan)) {
-            updateStmt.run(
-              rescored.sentiment,
-              rescored.score,
-              rescored.impact,
-              0,
-              rescored.summary,
-              row.id,
-            );
-          }
-        }
-      }
+      this.sanitizeStoredNews();
       this.setSetting('migrated_clean_news_v3', true);
     }
 
@@ -957,6 +921,56 @@ export class BotDatabase {
       .prepare('SELECT id FROM news_items WHERE url_hash = ?')
       .get(urlHash);
     return Boolean(row);
+  }
+
+  /**
+   * Removes non-crypto articles and downgrades false-positive Black Swan alerts in stored news.
+   */
+  sanitizeStoredNews(): { deletedNonCrypto: number; fixedBlackSwans: number } {
+    const newsRows = this.db
+      .prepare(
+        'SELECT id, title, summary, is_black_swan, analysis_source FROM news_items',
+      )
+      .all() as Array<{
+      id: string;
+      title: string;
+      summary: string;
+      is_black_swan: number;
+      analysis_source: string;
+    }>;
+
+    const deleteStmt = this.db.prepare('DELETE FROM news_items WHERE id = ?');
+    const updateStmt = this.db.prepare(
+      'UPDATE news_items SET sentiment = ?, score = ?, impact = ?, is_black_swan = ?, summary = ? WHERE id = ?',
+    );
+
+    let deletedNonCrypto = 0;
+    let fixedBlackSwans = 0;
+
+    for (const row of newsRows) {
+      if (!isCryptoRelevantArticle(row.title, row.summary)) {
+        deleteStmt.run(row.id);
+        deletedNonCrypto += 1;
+        continue;
+      }
+      if (row.is_black_swan === 1) {
+        const suppressed = shouldSuppressBlackSwan(row.title, row.summary);
+        const rescored = analyzeArticleLexicon(row.title, '');
+        if (suppressed || (row.analysis_source === 'LEXICON' && !rescored.isBlackSwan)) {
+          updateStmt.run(
+            rescored.sentiment,
+            rescored.score,
+            rescored.impact,
+            0,
+            rescored.summary,
+            row.id,
+          );
+          fixedBlackSwans += 1;
+        }
+      }
+    }
+
+    return { deletedNonCrypto, fixedBlackSwans };
   }
 
   insertNewsItems(items: NewsItem[]): number {

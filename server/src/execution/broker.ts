@@ -61,6 +61,12 @@ export interface ExecutionBroker {
     reason: string,
   ): Promise<Position>;
   reconcileStartup?(): Promise<void>;
+  verifyAndRepairStopLoss?(
+    position: Position,
+    filter: SymbolFilter,
+    currentMarkPrice: number,
+    exchangeOpenOrderIds?: Set<string>,
+  ): Promise<'OK' | 'REPAIRED' | 'SL_ALREADY_BREACHED' | 'FAILED'>;
 }
 
 function buildPartialUpdatedPosition(
@@ -404,6 +410,11 @@ export class BinanceFuturesBroker implements ExecutionBroker {
     public readonly mode: 'TESTNET' | 'LIVE',
     private readonly db: BotDatabase,
     private readonly client: BinanceFuturesClient,
+    private readonly onWarn?: (
+      module: string,
+      message: string,
+      meta?: Record<string, unknown>,
+    ) => void,
   ) {}
 
   async getAccountSummary(
@@ -580,15 +591,12 @@ export class BinanceFuturesBroker implements ExecutionBroker {
     const tp3Price = formatPrice(fillPrice + sign * tp3Offset, filter);
 
     const [slOrderId, tpOrderId] = await Promise.all([
-      this.client
-        .placeConditionalCloseOrder({
-          symbol: signal.symbol,
-          side: closeSide,
-          type: 'STOP_MARKET',
-          stopPrice: slPrice,
-          clientOrderId: `bot_sl_${signal.symbol}_${now}`.slice(0, 32),
-        })
-        .catch(() => null),
+      this.placeStopLossOrderSafe(
+        signal.symbol,
+        closeSide,
+        slPrice,
+        `bot_sl_${signal.symbol}_${now}`.slice(0, 32),
+      ),
       // In TESTNET, let the 2s monitor manage TP1/TP2/TP3 exits to avoid Testnet closePosition conditional clearing glitches
       this.mode === 'LIVE'
         ? this.client
@@ -678,6 +686,7 @@ export class BinanceFuturesBroker implements ExecutionBroker {
   }: PartialCloseParams): Promise<Position> {
     const now = Date.now();
     const closeSide = position.side === 'LONG' ? 'SELL' : 'BUY';
+    const formattedSl = formatPrice(newStopLoss, filter);
     const closeQty = resolvePartialCloseQuantity(
       position.remainingQuantity,
       position.quantity,
@@ -686,21 +695,16 @@ export class BinanceFuturesBroker implements ExecutionBroker {
       filter,
     );
 
-    if (position.slOrderId) {
-      await this.client.cancelOrder(position.symbol, position.slOrderId);
-    }
-    const formattedSl = formatPrice(newStopLoss, filter);
-    const newSlOrderId = await this.client
-      .placeConditionalCloseOrder({
-        symbol: position.symbol,
-        side: closeSide,
-        type: 'STOP_MARKET',
-        stopPrice: formattedSl,
-        clientOrderId: `bot_${stage.toLowerCase()}sl_${position.symbol}_${now}`.slice(0, 32),
-      })
-      .catch(() => null);
-
     if (closeQty <= 0) {
+      if (position.slOrderId) {
+        await this.client.cancelOrder(position.symbol, position.slOrderId);
+      }
+      const newSlOrderId = await this.placeStopLossOrderSafe(
+        position.symbol,
+        closeSide,
+        formattedSl,
+        `bot_${stage.toLowerCase()}sl_${position.symbol}_${now}`.slice(0, 32),
+      );
       const updated = buildPartialUpdatedPosition(
         position,
         stage,
@@ -716,27 +720,67 @@ export class BinanceFuturesBroker implements ExecutionBroker {
       return updated;
     }
 
-    const res = await this.client.placeMarketOrder({
-      symbol: position.symbol,
-      side: closeSide,
-      quantity: closeQty,
-      reduceOnly: true,
-      clientOrderId: `bot_${stage.toLowerCase()}_${position.symbol}_${now}`.slice(0, 32),
+    // Execute the partial market reduceOnly order BEFORE altering exchange SL so a -2022 race cannot leave an orphan SL
+    let resAvgPrice = 0;
+    let resExecutedQty = 0;
+    let resOrderId: string | null = null;
+    try {
+      const res = await this.client.placeMarketOrder({
+        symbol: position.symbol,
+        side: closeSide,
+        quantity: closeQty,
+        reduceOnly: true,
+        clientOrderId: `bot_${stage.toLowerCase()}_${position.symbol}_${now}`.slice(0, 32),
+      });
+      resAvgPrice = res.avgPrice;
+      resExecutedQty = res.executedQty;
+      resOrderId = res.orderId;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('-2022')) {
+        await this.reconcileStartup();
+        const latest = this.db.getPositionById(position.id);
+        if (latest) return latest;
+      }
+      throw err;
+    }
+
+    const fallbackPrice = resAvgPrice > 0 ? resAvgPrice : execPrice;
+    const initialQty = resExecutedQty > 0 ? resExecutedQty : closeQty;
+    const reconciled = await this.reconcileExchangeFill({
+      position,
+      closeSide,
+      exchangeOrderId: resOrderId,
+      fallbackPrice,
+      fallbackQty: initialQty,
+      takerFeePct: riskConfig.takerFeePct,
     });
 
-    const fillPrice = res.avgPrice > 0 ? res.avgPrice : execPrice;
-    const executed = res.executedQty > 0 ? res.executedQty : closeQty;
+    const fillPrice = reconciled.fillPrice;
+    const executed = reconciled.qty;
     const remainingQty = Math.max(
       0,
       Number((position.remainingQuantity - executed).toFixed(filter.quantityPrecision)),
     );
-    const notional = fillPrice * executed;
-    const fee = notional * (riskConfig.takerFeePct / 100);
-    const grossPnl =
-      (position.side === 'LONG'
-        ? fillPrice - position.entryPrice
-        : position.entryPrice - fillPrice) * executed;
-    const netRealized = grossPnl - fee;
+    const notional = reconciled.notional;
+    const fee = reconciled.fee;
+    const netRealized = reconciled.netRealized;
+
+    let newSlOrderId = position.slOrderId;
+    if (remainingQty > 0) {
+      if (position.slOrderId) {
+        await this.client.cancelOrder(position.symbol, position.slOrderId);
+      }
+      newSlOrderId = await this.placeStopLossOrderSafe(
+        position.symbol,
+        closeSide,
+        formattedSl,
+        `bot_${stage.toLowerCase()}sl_${position.symbol}_${now}`.slice(0, 32),
+      );
+    } else {
+      await this.client.cancelAllOpenOrders(position.symbol);
+      newSlOrderId = null;
+    }
 
     this.client.invalidateAccountCaches();
 
@@ -766,7 +810,7 @@ export class BinanceFuturesBroker implements ExecutionBroker {
       fee,
       realizedPnl: netRealized,
       reason,
-      exchangeOrderId: res.orderId,
+      exchangeOrderId: resOrderId,
       createdAt: now,
     });
 
@@ -798,15 +842,12 @@ export class BinanceFuturesBroker implements ExecutionBroker {
     if (position.slOrderId) {
       await this.client.cancelOrder(position.symbol, position.slOrderId);
     }
-    const newSlOrderId = await this.client
-      .placeConditionalCloseOrder({
-        symbol: position.symbol,
-        side: closeSide,
-        type: 'STOP_MARKET',
-        stopPrice: formattedSl,
-        clientOrderId: `bot_tsl_${position.symbol}_${now}`.slice(0, 32),
-      })
-      .catch(() => null);
+    const newSlOrderId = await this.placeStopLossOrderSafe(
+      position.symbol,
+      closeSide,
+      formattedSl,
+      `bot_tsl_${position.symbol}_${now}`.slice(0, 32),
+    );
 
     const updated: Position = {
       ...position,
@@ -851,74 +892,19 @@ export class BinanceFuturesBroker implements ExecutionBroker {
       if (!msg.includes('-2022')) throw err;
     }
 
-    let notional = fillPrice * qty;
-    let fee = notional * (riskConfig.takerFeePct / 100);
-    const grossPnl =
-      (position.side === 'LONG'
-        ? fillPrice - position.entryPrice
-        : position.entryPrice - fillPrice) * qty;
-    let netRealized = grossPnl - fee;
-
-    // Reconcile exact exchange fill price, commission, and realizedPnL when available
-    try {
-      const userTrades = await this.client.getUserTrades(
-        position.symbol,
-        Math.max(0, position.openedAt - 5000),
-        50,
-      );
-      const recordedOrderIds = new Set(
-        this.db
-          .getRecentTrades(this.mode, 100)
-          .filter((t) => t.positionId === position.id && t.exchangeOrderId)
-          .map((t) => String(t.exchangeOrderId)),
-      );
-      const matchingFills = exchangeOrderId
-        ? userTrades.filter((ut) => String(ut.orderId) === String(exchangeOrderId))
-        : userTrades.filter(
-            (ut) =>
-              ut.side === closeSide &&
-              ut.time >= position.openedAt &&
-              !recordedOrderIds.has(String(ut.orderId)),
-          );
-
-      if (matchingFills.length > 0) {
-        const totalFillQty = matchingFills.reduce((s, f) => s + f.qty, 0);
-        let candidatePrice = fillPrice;
-        if (totalFillQty > 0) {
-          candidatePrice =
-            matchingFills.reduce((s, f) => s + f.price * f.qty, 0) / totalFillQty;
-        }
-        const candidateFee = matchingFills.reduce((s, f) => s + f.commission, 0);
-        const candidateNet =
-          matchingFills.reduce((s, f) => s + f.realizedPnl, 0) - candidateFee;
-        const guard = this.evaluateTestnetCloseAnomaly(
-          position,
-          candidatePrice,
-          totalFillQty > 0 ? totalFillQty : qty,
-          candidateFee,
-          candidateNet,
-          fillPrice,
-          riskConfig.takerFeePct,
-        );
-        if (guard.anomalous) {
-          fillPrice = guard.exitPrice;
-          fee = guard.fee;
-          netRealized = guard.closeNetPnl;
-          notional = fillPrice * qty;
-          this.offsetTestnetBaseline(guard.rawExchangeNetPnl - guard.closeNetPnl);
-        } else {
-          fillPrice = candidatePrice;
-          if (totalFillQty > 0) {
-            qty = totalFillQty;
-            notional = fillPrice * qty;
-          }
-          fee = candidateFee;
-          netRealized = candidateNet;
-        }
-      }
-    } catch {
-      // Fallback to local market fill estimate when userTrades query fails or rate-limited
-    }
+    const reconciled = await this.reconcileExchangeFill({
+      position,
+      closeSide,
+      exchangeOrderId,
+      fallbackPrice: fillPrice,
+      fallbackQty: qty,
+      takerFeePct: riskConfig.takerFeePct,
+    });
+    fillPrice = reconciled.fillPrice;
+    qty = reconciled.qty;
+    const notional = reconciled.notional;
+    const fee = reconciled.fee;
+    const netRealized = reconciled.netRealized;
 
     this.client.invalidateAccountCaches();
 
@@ -1126,6 +1112,158 @@ export class BinanceFuturesBroker implements ExecutionBroker {
         closedAt: null,
       });
     }
+  }
+
+  private async placeStopLossOrderSafe(
+    symbol: string,
+    closeSide: 'BUY' | 'SELL',
+    stopPrice: number,
+    clientOrderId: string,
+  ): Promise<string | null> {
+    try {
+      return await this.client.placeConditionalCloseOrder({
+        symbol,
+        side: closeSide,
+        type: 'STOP_MARKET',
+        stopPrice,
+        clientOrderId,
+      });
+    } catch (err) {
+      this.onWarn?.('Broker', `Failed to place STOP_MARKET SL on ${symbol} @ ${stopPrice}`, {
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return null;
+    }
+  }
+
+  private async reconcileExchangeFill(params: {
+    position: Position;
+    closeSide: 'BUY' | 'SELL';
+    exchangeOrderId: string | null;
+    fallbackPrice: number;
+    fallbackQty: number;
+    takerFeePct: number;
+  }): Promise<{
+    fillPrice: number;
+    qty: number;
+    notional: number;
+    fee: number;
+    netRealized: number;
+  }> {
+    let fillPrice = params.fallbackPrice;
+    let qty = params.fallbackQty;
+    let notional = fillPrice * qty;
+    let fee = notional * (params.takerFeePct / 100);
+    const gross =
+      (params.position.side === 'LONG'
+        ? fillPrice - params.position.entryPrice
+        : params.position.entryPrice - fillPrice) * qty;
+    let netRealized = gross - fee;
+
+    try {
+      const userTrades = await this.client.getUserTrades(
+        params.position.symbol,
+        Math.max(0, params.position.openedAt - 5000),
+        50,
+      );
+      const recordedOrderIds = new Set(
+        this.db
+          .getRecentTrades(this.mode, 100)
+          .filter((t) => t.positionId === params.position.id && t.exchangeOrderId)
+          .map((t) => String(t.exchangeOrderId)),
+      );
+      const matchingFills = params.exchangeOrderId
+        ? userTrades.filter(
+            (ut) => String(ut.orderId) === String(params.exchangeOrderId),
+          )
+        : userTrades.filter(
+            (ut) =>
+              ut.side === params.closeSide &&
+              ut.time >= params.position.openedAt &&
+              !recordedOrderIds.has(String(ut.orderId)),
+          );
+
+      if (matchingFills.length > 0) {
+        const totalFillQty = matchingFills.reduce((s, f) => s + f.qty, 0);
+        let candidatePrice = fillPrice;
+        if (totalFillQty > 0) {
+          candidatePrice =
+            matchingFills.reduce((s, f) => s + f.price * f.qty, 0) / totalFillQty;
+        }
+        const candidateFee = matchingFills.reduce((s, f) => s + f.commission, 0);
+        const candidateNet =
+          matchingFills.reduce((s, f) => s + f.realizedPnl, 0) - candidateFee;
+        const guard = this.evaluateTestnetCloseAnomaly(
+          params.position,
+          candidatePrice,
+          totalFillQty > 0 ? totalFillQty : qty,
+          candidateFee,
+          candidateNet,
+          params.fallbackPrice,
+          params.takerFeePct,
+        );
+        if (guard.anomalous) {
+          fillPrice = guard.exitPrice;
+          fee = guard.fee;
+          netRealized = guard.closeNetPnl;
+          notional = fillPrice * qty;
+          this.offsetTestnetBaseline(guard.rawExchangeNetPnl - guard.closeNetPnl);
+        } else {
+          fillPrice = candidatePrice;
+          if (totalFillQty > 0) {
+            qty = totalFillQty;
+            notional = fillPrice * qty;
+          }
+          fee = candidateFee;
+          netRealized = candidateNet;
+        }
+      }
+    } catch {
+      // Fallback to local market fill estimate when userTrades query fails or rate-limited
+    }
+
+    return { fillPrice, qty, notional, fee, netRealized };
+  }
+
+  async verifyAndRepairStopLoss(
+    position: Position,
+    filter: SymbolFilter,
+    currentMarkPrice: number,
+    exchangeOpenOrderIds?: Set<string>,
+  ): Promise<'OK' | 'REPAIRED' | 'SL_ALREADY_BREACHED' | 'FAILED'> {
+    const hasTrackedId = Boolean(position.slOrderId);
+    const activeOnExchange =
+      hasTrackedId &&
+      (!exchangeOpenOrderIds || exchangeOpenOrderIds.has(position.slOrderId!));
+    if (activeOnExchange) {
+      return 'OK';
+    }
+
+    const isLong = position.side === 'LONG';
+    if (
+      currentMarkPrice > 0 &&
+      (isLong ? currentMarkPrice <= position.stopLoss : currentMarkPrice >= position.stopLoss)
+    ) {
+      return 'SL_ALREADY_BREACHED';
+    }
+
+    const formattedSl = formatPrice(position.stopLoss, filter);
+    const closeSide: 'BUY' | 'SELL' = isLong ? 'SELL' : 'BUY';
+    const newSlOrderId = await this.placeStopLossOrderSafe(
+      position.symbol,
+      closeSide,
+      formattedSl,
+      `bot_wdsl_${position.symbol}_${Date.now()}`.slice(0, 32),
+    );
+    if (!newSlOrderId) {
+      return 'FAILED';
+    }
+    this.db.upsertPosition({
+      ...position,
+      stopLoss: formattedSl,
+      slOrderId: newSlOrderId,
+    });
+    return 'REPAIRED';
   }
 
   private evaluateTestnetCloseAnomaly(

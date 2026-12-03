@@ -171,4 +171,109 @@ describe('BinanceFuturesBroker fill reconciliation', () => {
 
     db.close();
   });
+
+  it('executes partialClose before updating SL, reconciles userTrades fills, and repairs missing SL orders', async () => {
+    const db = new BotDatabase(':memory:');
+    const openedAt = Date.now() - 30 * 60_000;
+    const pos = {
+      id: 'pos-partial-1',
+      mode: 'TESTNET' as const,
+      symbol: 'BTCUSDT',
+      side: 'LONG' as const,
+      status: 'OPEN' as const,
+      entryPrice: 60_000,
+      markPrice: 60_600,
+      quantity: 0.01,
+      remainingQuantity: 0.01,
+      leverage: 5,
+      isolatedMargin: 120,
+      stopLoss: 59_400,
+      takeProfit1: 60_600,
+      takeProfit2: 61_080,
+      takeProfit3: 61_800,
+      tp1Hit: false,
+      tp2Hit: false,
+      trailingActive: false,
+      peakPrice: 60_650,
+      entryAtr: 200,
+      liquidationPrice: 48_000,
+      unrealizedPnl: 6,
+      realizedPnl: -0.3,
+      feesPaid: 0.3,
+      confidence: 80,
+      entryReasons: ['Trend'],
+      closeReason: null,
+      slOrderId: 'old-sl-1',
+      tpOrderId: null,
+      openedAt,
+      closedAt: null,
+    };
+    db.upsertPosition(pos);
+
+    const callOrder: string[] = [];
+    const mockClient = {
+      placeMarketOrder: vi.fn().mockImplementation(async () => {
+        callOrder.push('placeMarketOrder');
+        return {
+          orderId: 'part-1',
+          clientOrderId: 'c-1',
+          symbol: 'BTCUSDT',
+          status: 'FILLED',
+          avgPrice: 0,
+          executedQty: 0.005,
+        };
+      }),
+      getUserTrades: vi.fn().mockResolvedValue([
+        {
+          id: 'ut-p1',
+          orderId: 'part-1',
+          symbol: 'BTCUSDT',
+          side: 'SELL',
+          price: 60_620,
+          qty: 0.005,
+          realizedPnl: 3.1,
+          commission: 0.15,
+          time: Date.now(),
+        },
+      ]),
+      cancelOrder: vi.fn().mockImplementation(async () => {
+        callOrder.push('cancelOrder');
+      }),
+      placeConditionalCloseOrder: vi.fn().mockImplementation(async () => {
+        callOrder.push('placeConditionalCloseOrder');
+        return 'new-sl-2';
+      }),
+      invalidateAccountCaches: vi.fn(),
+    };
+
+    const broker = new BinanceFuturesBroker('TESTNET', db, mockClient as never);
+    const updated = await broker.partialClosePosition({
+      position: pos,
+      stage: 'TP1',
+      closePctOfInitial: 50,
+      newStopLoss: 60_072,
+      activateTrailing: false,
+      execPrice: 60_600,
+      filter: BTC_FILTER,
+      riskConfig: DEFAULT_RISK_CONFIG,
+      reason: 'TP1 hit',
+    });
+
+    // Must place reduceOnly exit BEFORE touching existing SL
+    expect(callOrder[0]).toBe('placeMarketOrder');
+    expect(updated.markPrice).toBeCloseTo(60_620, 1);
+    expect(updated.slOrderId).toBe('new-sl-2');
+
+    // Verify watchdog SL repair re-places missing STOP_MARKET order when absent on exchange
+    const repairStatus = await broker.verifyAndRepairStopLoss(
+      updated,
+      BTC_FILTER,
+      60_620,
+      new Set<string>(),
+    );
+    expect(repairStatus).toBe('REPAIRED');
+    expect(mockClient.placeConditionalCloseOrder).toHaveBeenCalledTimes(2);
+
+    db.close();
+  });
 });

@@ -53,6 +53,16 @@ export interface BinanceUserTrade {
   time: number;
 }
 
+export interface BinanceOpenOrder {
+  orderId: string;
+  symbol: string;
+  type: string;
+  side: 'BUY' | 'SELL';
+  stopPrice: number;
+  reduceOnly: boolean;
+  closePosition: boolean;
+}
+
 interface CacheEntry<T> {
   data: T;
   expiresAt: number;
@@ -296,9 +306,16 @@ export class BinanceFuturesClient {
       }
       const priceFilter = sym.filters.find((f) => f.filterType === 'PRICE_FILTER');
       const lotFilter = sym.filters.find((f) => f.filterType === 'LOT_SIZE');
+      const marketLotFilter = sym.filters.find((f) => f.filterType === 'MARKET_LOT_SIZE');
       const minNotionalFilter = sym.filters.find(
         (f) => f.filterType === 'MIN_NOTIONAL',
       );
+      const lotMaxQty = Number(lotFilter?.maxQty ?? 100_000);
+      const marketMaxQty = Number(marketLotFilter?.maxQty ?? lotMaxQty);
+      const effectiveMaxQty =
+        Number.isFinite(marketMaxQty) && marketMaxQty > 0
+          ? Math.min(lotMaxQty, marketMaxQty)
+          : lotMaxQty;
 
       map.set(sym.symbol, {
         symbol: sym.symbol,
@@ -309,7 +326,7 @@ export class BinanceFuturesClient {
         tickSize: Number(priceFilter?.tickSize ?? 0.01),
         stepSize: Number(lotFilter?.stepSize ?? 0.001),
         minQty: Number(lotFilter?.minQty ?? 0.001),
-        maxQty: Number(lotFilter?.maxQty ?? 100_000),
+        maxQty: effectiveMaxQty,
         minNotional: Number(minNotionalFilter?.notional ?? 5),
         maxLeverage: 50,
       });
@@ -733,6 +750,23 @@ export class BinanceFuturesClient {
       realizedPnl: Number(r.realizedPnl ?? 0),
       commission: Number(r.commission ?? 0),
       time: Number(r.time ?? Date.now()),
+    }));
+  }
+
+  async getOpenOrders(symbol?: string): Promise<BinanceOpenOrder[]> {
+    const rows = await this.signedRequest<Array<Record<string, unknown>>>(
+      'GET',
+      '/fapi/v1/openOrders',
+      symbol ? { symbol: symbol.toUpperCase() } : {},
+    );
+    return rows.map((r) => ({
+      orderId: String(r.orderId ?? ''),
+      symbol: String(r.symbol ?? ''),
+      type: String(r.type ?? ''),
+      side: r.side === 'SELL' ? 'SELL' : 'BUY',
+      stopPrice: Number(r.stopPrice ?? 0),
+      reduceOnly: Boolean(r.reduceOnly),
+      closePosition: Boolean(r.closePosition),
     }));
   }
 }

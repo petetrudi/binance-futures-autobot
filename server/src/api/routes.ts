@@ -208,6 +208,17 @@ export function createApiRouter(
     }
   });
 
+  router.post('/watchdog/run', async (_req: Request, res: Response) => {
+    try {
+      const report = await orchestrator.runHealthWatchdog('MANUAL');
+      res.json(report);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Watchdog audit failed',
+      });
+    }
+  });
+
   router.post('/backtest/run', async (req: Request, res: Response) => {
     try {
       const payload: BacktestRequest = {
