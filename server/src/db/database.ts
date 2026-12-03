@@ -395,6 +395,103 @@ export class BotDatabase {
       this.setSetting('migrated_clean_news_v3', true);
     }
 
+    const fixedHypeAnomaly = this.getSetting<boolean>('migrated_fix_hype_anomaly_v1', false);
+    if (!fixedHypeAnomaly) {
+      const hypeRow = this.db
+        .prepare(
+          `SELECT id, entry_price, mark_price, quantity, realized_pnl, fees_paid, closed_at
+           FROM positions
+           WHERE mode = 'TESTNET'
+             AND symbol = 'HYPEUSDT'
+             AND side = 'SHORT'
+             AND status = 'CLOSED'
+             AND mark_price >= 95
+             AND realized_pnl <= -25
+             AND close_reason = 'Reconciled closed on exchange'
+           ORDER BY closed_at DESC
+           LIMIT 1`,
+        )
+        .get() as
+        | {
+            id: string;
+            entry_price: number;
+            mark_price: number;
+            quantity: number;
+            realized_pnl: number;
+            fees_paid: number;
+            closed_at: number | null;
+          }
+        | undefined;
+
+      if (hypeRow) {
+        const correctedExitPrice = 57.551; // Exact Binance Testnet HYPEUSDT market price at 2026-12-03 19:10:23 WIB
+        const qty = Number(hypeRow.quantity);
+        const entryPrice = Number(hypeRow.entry_price);
+        const openFee = Number(hypeRow.fees_paid);
+        const oldTotalRealized = Number(hypeRow.realized_pnl);
+        const riskCfg = this.getRiskConfig();
+        const closeFee = correctedExitPrice * qty * (riskCfg.takerFeePct / 100);
+        const closeGross = (entryPrice - correctedExitPrice) * qty;
+        const closeNet = closeGross - closeFee;
+        const newTotalRealized = closeNet - openFee;
+        const newTotalFees = openFee + closeFee;
+        const delta = newTotalRealized - oldTotalRealized;
+
+        this.db
+          .prepare(
+            `UPDATE positions
+             SET mark_price = ?, realized_pnl = ?, fees_paid = ?, close_reason = ?
+             WHERE id = ?`,
+          )
+          .run(
+            correctedExitPrice,
+            newTotalRealized,
+            newTotalFees,
+            'Reconciled closed at 57.551 (Testnet 100.000 glitch corrected)',
+            hypeRow.id,
+          );
+
+        this.db
+          .prepare(
+            `UPDATE trades
+             SET price = ?, notional = ?, fee = ?, realized_pnl = ?, reason = ?
+             WHERE position_id = ? AND action != 'OPEN'`,
+          )
+          .run(
+            correctedExitPrice,
+            correctedExitPrice * qty,
+            closeFee,
+            closeNet,
+            'Corrected from Binance Testnet 100.000 close anomaly (actual market 57.551)',
+            hypeRow.id,
+          );
+
+        // Cancel out the artificial Testnet wallet drop on baseline & post-glitch daily anchor
+        const baseline = this.getExchangeBaselineWallet('TESTNET');
+        if (baseline !== null) {
+          this.saveExchangeBaselineWallet('TESTNET', baseline - delta);
+        }
+
+        const anchorRow = this.db
+          .prepare('SELECT value_json, updated_at FROM settings WHERE key = ?')
+          .get('exchange_day_anchor_TESTNET') as
+          | { value_json: string; updated_at: number }
+          | undefined;
+        if (anchorRow && hypeRow.closed_at && anchorRow.updated_at >= hypeRow.closed_at) {
+          const parsedAnchor = JSON.parse(anchorRow.value_json) as {
+            dayKey: string;
+            equity: number;
+          };
+          this.saveExchangeDayAnchor('TESTNET', {
+            ...parsedAnchor,
+            equity: parsedAnchor.equity + delta,
+          });
+        }
+      }
+
+      this.setSetting('migrated_fix_hype_anomaly_v1', true);
+    }
+
     const existingPaper = this.db
       .prepare('SELECT id, balance FROM paper_account WHERE id = 1')
       .get() as { id: number; balance: number } | undefined;

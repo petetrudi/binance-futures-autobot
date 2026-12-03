@@ -313,4 +313,95 @@ describe('BotDatabase (node:sqlite)', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
     }
   });
+
+  it('repairs historical HYPEUSDT 100.000 Testnet close anomaly on startup migration', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-hype-fix-'));
+    const dbPath = path.join(tmpDir, 'hype.db');
+    let db1: BotDatabase | null = null;
+    let db2: BotDatabase | null = null;
+
+    try {
+      db1 = new BotDatabase(dbPath);
+      const openedAt = Date.now() - 6 * 3_600_000;
+      const closedAt = Date.now() - 60_000;
+
+      db1.upsertPosition({
+        id: 'hype-glitch-1',
+        mode: 'TESTNET',
+        symbol: 'HYPEUSDT',
+        side: 'SHORT',
+        status: 'CLOSED',
+        entryPrice: 60.715,
+        markPrice: 100.0,
+        quantity: 1.49,
+        remainingQuantity: 0,
+        leverage: 5,
+        isolatedMargin: 0,
+        stopLoss: 62.5,
+        takeProfit1: 59.0,
+        takeProfit2: 58.0,
+        takeProfit3: 57.5,
+        tp1Hit: false,
+        tp2Hit: false,
+        trailingActive: false,
+        peakPrice: 57.5,
+        entryAtr: 0.6,
+        liquidationPrice: 72.5,
+        unrealizedPnl: 0,
+        realizedPnl: -58.57988,
+        feesPaid: 0.04523,
+        confidence: 80,
+        entryReasons: ['Trend short'],
+        closeReason: 'Reconciled closed on exchange',
+        slOrderId: null,
+        tpOrderId: null,
+        openedAt,
+        closedAt,
+      });
+      db1.insertTrade({
+        id: 't-hype-close',
+        positionId: 'hype-glitch-1',
+        mode: 'TESTNET',
+        symbol: 'HYPEUSDT',
+        side: 'SHORT',
+        action: 'CLOSE_MANUAL',
+        price: 100.0,
+        quantity: 1.49,
+        notional: 149.0,
+        fee: 0,
+        realizedPnl: -58.53465,
+        reason: 'Reconciled closed on Binance exchange',
+        exchangeOrderId: null,
+        createdAt: closedAt,
+      });
+      db1.saveExchangeBaselineWallet('TESTNET', 15_000);
+      db1.saveExchangeDayAnchor('TESTNET', { dayKey: '2026-12-03', equity: 433.0 });
+      db1.close();
+      db1 = null;
+
+      // Clear migration flag cleanly or simulate pre-migration upgrade on raw sqlite
+      const raw = new DatabaseSync(dbPath);
+      raw.prepare("DELETE FROM settings WHERE key = 'migrated_fix_hype_anomaly_v1'").run();
+      raw.close();
+
+      db2 = new BotDatabase(dbPath);
+      const fixedPos = db2.getClosedPositions('TESTNET').find((p) => p.id === 'hype-glitch-1');
+      expect(fixedPos?.markPrice).toBeCloseTo(57.551, 3);
+      expect(fixedPos?.realizedPnl).toBeCloseTo(4.626, 2);
+      expect(fixedPos?.closeReason).toContain('57.551');
+
+      const fixedTrade = db2
+        .getRecentTrades('TESTNET', 10)
+        .find((t) => t.id === 't-hype-close');
+      expect(fixedTrade?.price).toBeCloseTo(57.551, 3);
+      expect(fixedTrade?.realizedPnl).toBeGreaterThan(4.6);
+
+      expect(db2.getExchangeBaselineWallet('TESTNET')).toBeLessThan(14_940);
+      expect(db2.getExchangeDayAnchor('TESTNET')?.equity).toBeGreaterThan(495);
+    } finally {
+      db1?.close();
+      db2?.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+    }
+  });
 });

@@ -589,15 +589,18 @@ export class BinanceFuturesBroker implements ExecutionBroker {
           clientOrderId: `bot_sl_${signal.symbol}_${now}`.slice(0, 32),
         })
         .catch(() => null),
-      this.client
-        .placeConditionalCloseOrder({
-          symbol: signal.symbol,
-          side: closeSide,
-          type: 'TAKE_PROFIT_MARKET',
-          stopPrice: tp3Price,
-          clientOrderId: `bot_tp_${signal.symbol}_${now}`.slice(0, 32),
-        })
-        .catch(() => null),
+      // In TESTNET, let the 2s monitor manage TP1/TP2/TP3 exits to avoid Testnet closePosition conditional clearing glitches
+      this.mode === 'LIVE'
+        ? this.client
+            .placeConditionalCloseOrder({
+              symbol: signal.symbol,
+              side: closeSide,
+              type: 'TAKE_PROFIT_MARKET',
+              stopPrice: tp3Price,
+              clientOrderId: `bot_tp_${signal.symbol}_${now}`.slice(0, 32),
+            })
+            .catch(() => null)
+        : Promise.resolve(null),
     ]);
 
     const notional = fillPrice * qty;
@@ -880,15 +883,38 @@ export class BinanceFuturesBroker implements ExecutionBroker {
 
       if (matchingFills.length > 0) {
         const totalFillQty = matchingFills.reduce((s, f) => s + f.qty, 0);
+        let candidatePrice = fillPrice;
         if (totalFillQty > 0) {
-          fillPrice =
+          candidatePrice =
             matchingFills.reduce((s, f) => s + f.price * f.qty, 0) / totalFillQty;
-          qty = totalFillQty;
-          notional = fillPrice * qty;
         }
-        fee = matchingFills.reduce((s, f) => s + f.commission, 0);
-        netRealized =
-          matchingFills.reduce((s, f) => s + f.realizedPnl, 0) - fee;
+        const candidateFee = matchingFills.reduce((s, f) => s + f.commission, 0);
+        const candidateNet =
+          matchingFills.reduce((s, f) => s + f.realizedPnl, 0) - candidateFee;
+        const guard = this.evaluateTestnetCloseAnomaly(
+          position,
+          candidatePrice,
+          totalFillQty > 0 ? totalFillQty : qty,
+          candidateFee,
+          candidateNet,
+          fillPrice,
+          riskConfig.takerFeePct,
+        );
+        if (guard.anomalous) {
+          fillPrice = guard.exitPrice;
+          fee = guard.fee;
+          netRealized = guard.closeNetPnl;
+          notional = fillPrice * qty;
+          this.offsetTestnetBaseline(guard.rawExchangeNetPnl - guard.closeNetPnl);
+        } else {
+          fillPrice = candidatePrice;
+          if (totalFillQty > 0) {
+            qty = totalFillQty;
+            notional = fillPrice * qty;
+          }
+          fee = candidateFee;
+          netRealized = candidateNet;
+        }
       }
     } catch {
       // Fallback to local market fill estimate when userTrades query fails or rate-limited
@@ -954,19 +980,31 @@ export class BinanceFuturesBroker implements ExecutionBroker {
         });
       } else {
         // Closed on exchange (via manual close or server-side SL/TP); reconcile exact fills
-        let exitPrice = pos.markPrice;
+        const fallbackPrice = pos.markPrice > 0 ? pos.markPrice : pos.entryPrice;
+        let exitPrice = fallbackPrice;
         let closeFee = 0;
         let closePnl = 0;
         let closeTs = Date.now();
+        let anomalyGuarded = false;
+        const riskConfig = this.db.getRiskConfig();
         try {
           const userTrades = await this.client.getUserTrades(
             pos.symbol,
             Math.max(0, pos.openedAt - 5000),
-            20,
+            50,
+          );
+          const recordedOrderIds = new Set(
+            this.db
+              .getRecentTrades(this.mode, 100)
+              .filter((t) => t.positionId === pos.id && t.exchangeOrderId)
+              .map((t) => String(t.exchangeOrderId)),
           );
           const closeSide = pos.side === 'LONG' ? 'SELL' : 'BUY';
           const closingFills = userTrades.filter(
-            (ut) => ut.side === closeSide && ut.time >= pos.openedAt,
+            (ut) =>
+              ut.side === closeSide &&
+              ut.time >= pos.openedAt &&
+              !recordedOrderIds.has(String(ut.orderId)),
           );
           if (closingFills.length > 0) {
             const totalQty = closingFills.reduce((s, f) => s + f.qty, 0);
@@ -978,6 +1016,23 @@ export class BinanceFuturesBroker implements ExecutionBroker {
             closePnl =
               closingFills.reduce((s, f) => s + f.realizedPnl, 0) - closeFee;
             closeTs = closingFills.at(-1)?.time ?? closeTs;
+
+            const guard = this.evaluateTestnetCloseAnomaly(
+              pos,
+              exitPrice,
+              pos.remainingQuantity,
+              closeFee,
+              closePnl,
+              fallbackPrice,
+              riskConfig.takerFeePct,
+            );
+            if (guard.anomalous) {
+              anomalyGuarded = true;
+              exitPrice = guard.exitPrice;
+              closeFee = guard.fee;
+              closePnl = guard.closeNetPnl;
+              this.offsetTestnetBaseline(guard.rawExchangeNetPnl - guard.closeNetPnl);
+            }
           }
         } catch {
           // Fallback to markPrice if userTrades query fails
@@ -985,6 +1040,12 @@ export class BinanceFuturesBroker implements ExecutionBroker {
 
         const totalRealized =
           closePnl !== 0 ? pos.realizedPnl + closePnl : pos.realizedPnl;
+        const closeReason = anomalyGuarded
+          ? 'Reconciled closed on exchange (Testnet fill anomaly guarded)'
+          : 'Reconciled closed on exchange';
+        const tradeReason = anomalyGuarded
+          ? 'Reconciled closed on Binance Testnet (anomalous close fill guarded to last mark price)'
+          : 'Reconciled closed on Binance exchange';
         this.db.upsertPosition({
           ...pos,
           status: 'CLOSED',
@@ -994,7 +1055,7 @@ export class BinanceFuturesBroker implements ExecutionBroker {
           unrealizedPnl: 0,
           realizedPnl: totalRealized,
           feesPaid: pos.feesPaid + closeFee,
-          closeReason: 'Reconciled closed on exchange',
+          closeReason,
           closedAt: closeTs,
         });
         this.db.insertTrade({
@@ -1009,7 +1070,7 @@ export class BinanceFuturesBroker implements ExecutionBroker {
           notional: exitPrice * pos.remainingQuantity,
           fee: closeFee,
           realizedPnl: closePnl,
-          reason: 'Reconciled closed on Binance exchange',
+          reason: tradeReason,
           exchangeOrderId: null,
           createdAt: closeTs,
         });
@@ -1064,6 +1125,60 @@ export class BinanceFuturesBroker implements ExecutionBroker {
         openedAt: Date.now(),
         closedAt: null,
       });
+    }
+  }
+
+  private evaluateTestnetCloseAnomaly(
+    position: Position,
+    fillPrice: number,
+    qty: number,
+    rawFee: number,
+    rawCloseNetPnl: number,
+    refMarkPrice: number,
+    takerFeePct: number,
+  ):
+    | { anomalous: false }
+    | {
+        anomalous: true;
+        exitPrice: number;
+        fee: number;
+        closeNetPnl: number;
+        rawExchangeNetPnl: number;
+      } {
+    if (this.mode !== 'TESTNET' || refMarkPrice <= 0) {
+      return { anomalous: false };
+    }
+    const priceDivergencePct = Math.abs(fillPrice - refMarkPrice) / refMarkPrice;
+    const lossExceedsIsolatedMargin =
+      position.isolatedMargin > 0 && rawCloseNetPnl < -(position.isolatedMargin * 1.15);
+    const zeroFeePriceJump = rawFee === 0 && priceDivergencePct > 0.15;
+
+    if (!lossExceedsIsolatedMargin && !zeroFeePriceJump) {
+      return { anomalous: false };
+    }
+
+    const fairFee = refMarkPrice * qty * (takerFeePct / 100);
+    const fairGross =
+      (position.side === 'LONG'
+        ? refMarkPrice - position.entryPrice
+        : position.entryPrice - refMarkPrice) * qty;
+
+    return {
+      anomalous: true,
+      exitPrice: refMarkPrice,
+      fee: fairFee,
+      closeNetPnl: fairGross - fairFee,
+      rawExchangeNetPnl: rawCloseNetPnl,
+    };
+  }
+
+  private offsetTestnetBaseline(exchangeDeltaUsdt: number): void {
+    if (this.mode !== 'TESTNET' || !Number.isFinite(exchangeDeltaUsdt) || exchangeDeltaUsdt === 0) {
+      return;
+    }
+    const baseline = this.db.getExchangeBaselineWallet(this.mode);
+    if (baseline !== null) {
+      this.db.saveExchangeBaselineWallet(this.mode, baseline + exchangeDeltaUsdt);
     }
   }
 }

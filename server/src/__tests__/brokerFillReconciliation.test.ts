@@ -102,4 +102,73 @@ describe('BinanceFuturesBroker fill reconciliation', () => {
 
     db.close();
   });
+
+  it('guards anomalous zero-fee Testnet reconciliation fills exceeding isolated margin back to last markPrice', async () => {
+    const db = new BotDatabase(':memory:');
+    db.saveExchangeBaselineWallet('TESTNET', 15_000);
+    const openedAt = Date.now() - 60 * 60_000;
+    db.upsertPosition({
+      id: 'pos-hype-1',
+      mode: 'TESTNET',
+      symbol: 'HYPEUSDT',
+      side: 'SHORT',
+      status: 'OPEN',
+      entryPrice: 60.715,
+      markPrice: 57.551,
+      quantity: 1.49,
+      remainingQuantity: 1.49,
+      leverage: 5,
+      isolatedMargin: 18.09,
+      stopLoss: 62.5,
+      takeProfit1: 59.0,
+      takeProfit2: 58.0,
+      takeProfit3: 57.5,
+      tp1Hit: false,
+      tp2Hit: false,
+      trailingActive: false,
+      peakPrice: 57.551,
+      entryAtr: 0.6,
+      liquidationPrice: 72.5,
+      unrealizedPnl: 4.71,
+      realizedPnl: -0.045,
+      feesPaid: 0.045,
+      confidence: 80,
+      entryReasons: ['Trend short'],
+      closeReason: null,
+      slOrderId: 'sl-1',
+      tpOrderId: null,
+      openedAt,
+      closedAt: null,
+    });
+
+    const mockClient = {
+      getPositionRisks: vi.fn().mockResolvedValue([]),
+      getUserTrades: vi.fn().mockResolvedValue([
+        {
+          id: 'ut-anom-1',
+          orderId: 'ord-anom-1',
+          symbol: 'HYPEUSDT',
+          side: 'BUY',
+          price: 100.0,
+          qty: 1.49,
+          realizedPnl: -58.53465,
+          commission: 0,
+          time: openedAt + 59 * 60_000,
+        },
+      ]),
+    };
+
+    const broker = new BinanceFuturesBroker('TESTNET', db, mockClient as never);
+    await broker.reconcileStartup();
+
+    const closed = db.getClosedPositions('TESTNET').find((p) => p.id === 'pos-hype-1');
+    expect(closed).toBeDefined();
+    expect(closed?.markPrice).toBeCloseTo(57.551, 3);
+    expect(closed?.realizedPnl).toBeGreaterThan(4.5);
+    expect(closed?.closeReason).toContain('anomaly guarded');
+    // Baseline shifted down by (-58.53465 - fairCloseNet) so fake Testnet wallet hit doesn't trip circuit breaker
+    expect(db.getExchangeBaselineWallet('TESTNET')).toBeLessThan(14_940);
+
+    db.close();
+  });
 });
