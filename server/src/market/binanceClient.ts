@@ -90,16 +90,25 @@ function mapThousandSymbol(symbol: string): { spotSymbol: string; scale: number 
 }
 
 function parseKlineArray(raw: unknown[][], scale = 1): Candle[] {
-  return raw.map((row) => ({
-    openTime: Number(row[0]),
-    open: Number(row[1]) * scale,
-    high: Number(row[2]) * scale,
-    low: Number(row[3]) * scale,
-    close: Number(row[4]) * scale,
-    volume: Number(row[5]) / scale,
-    closeTime: Number(row[6]),
-    quoteVolume: Number(row[7] ?? 0),
-  }));
+  return raw.map((row) => {
+    const volume = Number(row[5]) / scale;
+    const rawTakerBuy = row[9] !== undefined ? Number(row[9]) / scale : undefined;
+    const takerBuyVolume =
+      rawTakerBuy !== undefined && Number.isFinite(rawTakerBuy) && rawTakerBuy >= 0
+        ? Math.min(rawTakerBuy, volume)
+        : undefined;
+    return {
+      openTime: Number(row[0]),
+      open: Number(row[1]) * scale,
+      high: Number(row[2]) * scale,
+      low: Number(row[3]) * scale,
+      close: Number(row[4]) * scale,
+      volume,
+      closeTime: Number(row[6]),
+      quoteVolume: Number(row[7] ?? 0),
+      ...(takerBuyVolume !== undefined ? { takerBuyVolume } : {}),
+    };
+  });
 }
 
 export class BinanceFuturesClient {

@@ -234,4 +234,66 @@ describe('Decision fusion engine', () => {
     });
     expect(breakoutLong.action).toBe('LONG');
   });
+
+  it('blocks counter-BTC altcoin trades on sharp 15m impulse, aligned 1H+15m BTC trend, and heavy opposing taker flow', () => {
+    const base = makeTechnical();
+
+    // 1. Sharp BTC 15m drop (-0.95%) blocks altcoin LONG even if 1H hasn't hit -2.5% yet
+    const btc15mBlocked = evaluateSignal({
+      technical: makeTechnical({ symbol: 'SOLUSDT' }),
+      newsContext: makeNews(),
+      btcChange1hPct: -0.9,
+      btcChange15mPct: -0.95,
+      btcTrend1h: 'NEUTRAL',
+      btcTrend15m: 'BEARISH',
+      strategyConfig: DEFAULT_STRATEGY_CONFIG,
+    });
+    expect(btc15mBlocked.action).toBe('HOLD');
+    expect(btc15mBlocked.vetoReasons.some((r) => r.includes('BTC 15m sharp drop'))).toBe(true);
+
+    // 2. Aligned BTC 1H + 15m BULLISH blocks counter-BTC altcoin SHORT without coin-specific bearish catalyst
+    const counterBtcShort = evaluateSignal({
+      technical: makeTechnical({
+        symbol: 'XRPUSDT',
+        regime: 'STRONG_TREND_DOWN',
+        trend4h: 'BEARISH',
+        trend1h: 'BEARISH',
+        trend15m: 'BEARISH',
+        technicalScore: -68,
+      }),
+      newsContext: makeNews({
+        symbol: 'XRPUSDT',
+        newsScore: 0,
+        coinSpecificCount: 0,
+        dominantSentiment: 'NEUTRAL',
+      }),
+      btcChange1hPct: 0.9,
+      btcChange15mPct: 0.35,
+      btcTrend1h: 'BULLISH',
+      btcTrend15m: 'BULLISH',
+      strategyConfig: DEFAULT_STRATEGY_CONFIG,
+    });
+    expect(counterBtcShort.action).toBe('HOLD');
+    expect(counterBtcShort.vetoReasons.some((r) => r.includes('aligned BULLISH'))).toBe(true);
+
+    // 3. Moderate-confidence LONG fighting heavy opposing taker sell flow (deltaRatio <= -0.18) is blocked
+    const flowBlocked = evaluateSignal({
+      technical: makeTechnical({
+        symbol: 'SOLUSDT',
+        technicalScore: 68,
+        indicators15m: {
+          ...base.indicators15m,
+          takerBuyRatio: 0.36,
+          takerDeltaRatio: -0.28,
+        },
+      }),
+      newsContext: makeNews({ newsScore: 5, dominantSentiment: 'NEUTRAL' }),
+      btcChange1hPct: 0.2,
+      strategyConfig: DEFAULT_STRATEGY_CONFIG,
+    });
+    expect(flowBlocked.action).toBe('HOLD');
+    expect(flowBlocked.vetoReasons.some((r) => r.toLowerCase().includes('taker sell flow'))).toBe(
+      true,
+    );
+  });
 });

@@ -21,6 +21,7 @@ export interface Candle {
   volume: number;
   closeTime: number;
   quoteVolume?: number;
+  takerBuyVolume?: number;
 }
 
 export interface SymbolFilter {
@@ -90,6 +91,8 @@ export interface TechnicalIndicators {
   bbMiddle: number;
   bbLower: number;
   volumeRatio: number;
+  takerBuyRatio?: number;
+  takerDeltaRatio?: number;
   nearestSupport: number | null;
   nearestResistance: number | null;
 }

@@ -22,7 +22,10 @@ import type {
   TradingMode,
 } from '@bot/shared';
 import { emaSeries } from '../analysis/indicators.js';
-import { analyzeMultiTimeframe } from '../analysis/technicalAnalyzer.js';
+import {
+  analyzeMultiTimeframe,
+  classifyTimeframeTrend,
+} from '../analysis/technicalAnalyzer.js';
 import { runHistoricalBacktest } from '../backtest/backtester.js';
 import type { BotDatabase } from '../db/database.js';
 import {
@@ -381,14 +384,25 @@ export class BotOrchestrator extends EventEmitter {
       );
       this.scannerCandidates = candidates;
 
-      // Compute BTC 1H change for macro shock protection
+      // Compute BTC 1H/15m trends & impulse changes for macro beta alignment protection
       let btcChange1hPct = 0;
-      const btc1h = await this.binanceClient.getKlines('BTCUSDT', '1h', 3);
+      let btcChange15mPct = 0;
+      const [btc1h, btc15m] = await Promise.all([
+        this.binanceClient.getKlines('BTCUSDT', '1h', 60),
+        this.binanceClient.getKlines('BTCUSDT', '15m', 60),
+      ]);
       if (btc1h.length >= 2) {
         const prev = btc1h[btc1h.length - 2].close;
         const cur = btc1h[btc1h.length - 1].close;
         if (prev > 0) btcChange1hPct = ((cur - prev) / prev) * 100;
       }
+      if (btc15m.length >= 2) {
+        const prev = btc15m[btc15m.length - 2].close;
+        const cur = btc15m[btc15m.length - 1].close;
+        if (prev > 0) btcChange15mPct = ((cur - prev) / prev) * 100;
+      }
+      const btcTrend1h = classifyTimeframeTrend(btc1h);
+      const btcTrend15m = classifyTimeframeTrend(btc15m);
 
       // Analyze top candidates concurrently in small batches to avoid burst rate limits
       const cycleSignals: TradeSignal[] = [];
@@ -419,6 +433,9 @@ export class BotOrchestrator extends EventEmitter {
             technical: tech,
             newsContext: newsCtx,
             btcChange1hPct,
+            btcChange15mPct,
+            btcTrend1h,
+            btcTrend15m,
             strategyConfig: this.strategyConfig,
           });
 

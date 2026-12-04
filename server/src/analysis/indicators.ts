@@ -448,3 +448,91 @@ export function detectPriceActionPattern(
 
   return { bias: 'NONE', label: null };
 }
+
+export interface OrderFlowDeltaResult {
+  available: boolean;
+  takerBuyRatio: number;
+  deltaRatio: number;
+  bias: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
+  absorption: 'BULLISH_ABSORPTION' | 'BEARISH_ABSORPTION' | 'NONE';
+  label: string | null;
+}
+
+/**
+ * Analyzes Binance Futures aggressive taker buy vs taker sell volume delta
+ * across recent closed candles to confirm real order-flow backing and spot absorption traps.
+ */
+export function analyzeOrderFlowDelta(
+  candles: Candle[],
+  lookback = 6,
+): OrderFlowDeltaResult {
+  const window = candles.slice(-Math.max(3, lookback));
+  const withTaker = window.filter(
+    (c) => typeof c.takerBuyVolume === 'number' && Number.isFinite(c.takerBuyVolume) && c.volume > 0,
+  );
+  if (withTaker.length < 3) {
+    return {
+      available: false,
+      takerBuyRatio: 0.5,
+      deltaRatio: 0,
+      bias: 'NEUTRAL',
+      absorption: 'NONE',
+      label: null,
+    };
+  }
+
+  let totalVol = 0;
+  let totalTakerBuy = 0;
+  for (const c of withTaker) {
+    totalVol += c.volume;
+    totalTakerBuy += Math.min(c.takerBuyVolume!, c.volume);
+  }
+  if (totalVol <= 0) {
+    return {
+      available: false,
+      takerBuyRatio: 0.5,
+      deltaRatio: 0,
+      bias: 'NEUTRAL',
+      absorption: 'NONE',
+      label: null,
+    };
+  }
+
+  const takerBuyRatio = totalTakerBuy / totalVol;
+  const deltaRatio = (2 * totalTakerBuy - totalVol) / totalVol;
+
+  const recent2 = withTaker.slice(-2);
+  const r2Vol = recent2.reduce((s, c) => s + c.volume, 0);
+  const r2Buy = recent2.reduce((s, c) => s + Math.min(c.takerBuyVolume!, c.volume), 0);
+  const r2BuyRatio = r2Vol > 0 ? r2Buy / r2Vol : takerBuyRatio;
+
+  const firstClose = withTaker[0]!.open;
+  const latestClose = withTaker.at(-1)!.close;
+  const windowChangePct = firstClose > 0 ? ((latestClose - firstClose) / firstClose) * 100 : 0;
+
+  let absorption: 'BULLISH_ABSORPTION' | 'BEARISH_ABSORPTION' | 'NONE' = 'NONE';
+  if (windowChangePct <= -0.4 && r2BuyRatio >= 0.56) {
+    absorption = 'BULLISH_ABSORPTION';
+  } else if (windowChangePct >= 0.4 && r2BuyRatio <= 0.44) {
+    absorption = 'BEARISH_ABSORPTION';
+  }
+
+  let bias: 'BULLISH' | 'BEARISH' | 'NEUTRAL' = 'NEUTRAL';
+  let label: string | null = null;
+  if (deltaRatio >= 0.14) {
+    bias = 'BULLISH';
+    label = `Strong taker buy flow (${(takerBuyRatio * 100).toFixed(0)}%)`;
+  } else if (deltaRatio <= -0.14) {
+    bias = 'BEARISH';
+    label = `Strong taker sell flow (${((1 - takerBuyRatio) * 100).toFixed(0)}%)`;
+  }
+
+  return {
+    available: true,
+    takerBuyRatio,
+    deltaRatio,
+    bias,
+    absorption,
+    label,
+  };
+}

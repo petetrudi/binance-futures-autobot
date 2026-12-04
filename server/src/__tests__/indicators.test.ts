@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   adx,
+  analyzeOrderFlowDelta,
   atr,
   bollingerBands,
   detectBollingerSqueezeBreakout,
@@ -160,5 +161,33 @@ describe('Technical indicators engine', () => {
     });
     expect(engulfRes.bias).toBe('BEARISH');
     expect(engulfRes.label?.toLowerCase()).toContain('engulfing');
+  });
+
+  it('computes taker buy/sell volume delta and detects buyer absorption on down-moves', () => {
+    const bullishFlow = Array.from({ length: 6 }, (_, i) => ({
+      openTime: i * 1000,
+      open: 100 + i * 0.2,
+      high: 100.5 + i * 0.2,
+      low: 99.9 + i * 0.2,
+      close: 100.4 + i * 0.2,
+      volume: 1000,
+      takerBuyVolume: 680,
+      closeTime: i * 1000 + 999,
+    }));
+    const resBull = analyzeOrderFlowDelta(bullishFlow, 6);
+    expect(resBull.available).toBe(true);
+    expect(resBull.bias).toBe('BULLISH');
+    expect(resBull.deltaRatio).toBeGreaterThan(0.3);
+
+    // Price slides from 100 -> 99.0 (-1%), yet last 2 bars show aggressive buyer absorption (>= 56%)
+    const downWithBuyerAbsorption = [
+      { openTime: 1, open: 100, high: 100.1, low: 99.5, close: 99.6, volume: 900, takerBuyVolume: 300, closeTime: 2 },
+      { openTime: 3, open: 99.6, high: 99.7, low: 99.2, close: 99.3, volume: 900, takerBuyVolume: 320, closeTime: 4 },
+      { openTime: 5, open: 99.3, high: 99.4, low: 98.9, close: 99.0, volume: 1200, takerBuyVolume: 720, closeTime: 6 },
+      { openTime: 7, open: 99.0, high: 99.2, low: 98.8, close: 99.1, volume: 1400, takerBuyVolume: 900, closeTime: 8 },
+    ];
+    const resTrap = analyzeOrderFlowDelta(downWithBuyerAbsorption, 6);
+    expect(resTrap.available).toBe(true);
+    expect(resTrap.absorption).toBe('BULLISH_ABSORPTION');
   });
 });

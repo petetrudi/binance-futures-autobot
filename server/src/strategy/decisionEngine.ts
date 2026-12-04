@@ -12,6 +12,9 @@ export interface DecisionInput {
   technical: TechnicalAnalysis;
   newsContext: CoinNewsContext;
   btcChange1hPct: number;
+  btcChange15mPct?: number;
+  btcTrend1h?: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
+  btcTrend15m?: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
   strategyConfig?: StrategyConfig;
 }
 
@@ -23,6 +26,9 @@ export function evaluateSignal({
   technical,
   newsContext,
   btcChange1hPct,
+  btcChange15mPct = 0,
+  btcTrend1h = 'NEUTRAL',
+  btcTrend15m = 'NEUTRAL',
   strategyConfig = DEFAULT_STRATEGY_CONFIG,
 }: DecisionInput): TradeSignal {
   const reasons = [...technical.reasons, ...newsContext.headlineSummaries.slice(0, 2)];
@@ -104,6 +110,38 @@ export function evaluateSignal({
     }
     if (rawSide === 'SHORT' && btcChange1hPct >= btcShockThreshold) {
       vetoReasons.push(`BTC 1H macro surge (+${btcChange1hPct.toFixed(2)}%) blocks altcoin SHORT`);
+    }
+
+    // Beta alignment guard: block sudden 15m BTC counter-impulses and aligned 15m+1H counter-BTC altcoin trades
+    if (rawSide === 'LONG' && btcChange15mPct <= -0.8) {
+      vetoReasons.push(`BTC 15m sharp drop (${btcChange15mPct.toFixed(2)}%) blocks altcoin LONG`);
+    }
+    if (rawSide === 'SHORT' && btcChange15mPct >= 0.8) {
+      vetoReasons.push(`BTC 15m sharp bounce (+${btcChange15mPct.toFixed(2)}%) blocks altcoin SHORT`);
+    }
+
+    const coinBullCatalyst = newsContext.coinSpecificCount > 0 && newsContext.newsScore >= 30;
+    const coinBearCatalyst = newsContext.coinSpecificCount > 0 && newsContext.newsScore <= -30;
+    if (rawSide === 'LONG' && btcTrend1h === 'BEARISH' && btcTrend15m === 'BEARISH' && !coinBullCatalyst) {
+      vetoReasons.push('BTC 1H & 15m aligned BEARISH — blocking counter-BTC altcoin LONG');
+    }
+    if (rawSide === 'SHORT' && btcTrend1h === 'BULLISH' && btcTrend15m === 'BULLISH' && !coinBearCatalyst) {
+      vetoReasons.push('BTC 1H & 15m aligned BULLISH — blocking counter-BTC altcoin SHORT');
+    }
+  }
+
+  // Order-flow confrontation veto: block moderate-confidence entries fighting strong opposing taker flow
+  const takerDeltaRatio = technical.indicators15m.takerDeltaRatio;
+  if (typeof takerDeltaRatio === 'number') {
+    if (rawSide === 'LONG' && takerDeltaRatio <= -0.18 && confidence < 78) {
+      vetoReasons.push(
+        `Heavy opposing taker sell flow (${((1 - (technical.indicators15m.takerBuyRatio ?? 0.5)) * 100).toFixed(0)}%) blocks LONG`,
+      );
+    }
+    if (rawSide === 'SHORT' && takerDeltaRatio >= 0.18 && confidence < 78) {
+      vetoReasons.push(
+        `Heavy opposing taker buy flow (${((technical.indicators15m.takerBuyRatio ?? 0.5) * 100).toFixed(0)}%) blocks SHORT`,
+      );
     }
   }
 

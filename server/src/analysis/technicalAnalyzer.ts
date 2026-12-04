@@ -10,6 +10,7 @@ import {
 } from '@bot/shared';
 import {
   adx,
+  analyzeOrderFlowDelta,
   atr,
   bollingerBands,
   detectBollingerSqueezeBreakout,
@@ -27,7 +28,7 @@ function clamp(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, val));
 }
 
-function classifyTimeframeTrend(candles: Candle[]): 'BULLISH' | 'BEARISH' | 'NEUTRAL' {
+export function classifyTimeframeTrend(candles: Candle[]): 'BULLISH' | 'BEARISH' | 'NEUTRAL' {
   if (candles.length < 25) return 'NEUTRAL';
   const closes = candles.map((c) => c.close);
   const price = closes.at(-1)!;
@@ -152,6 +153,7 @@ export function analyzeMultiTimeframe(
   const vwapVal = vwap(candles15m.slice(-32));
   const volRatio = volumeRatio(candles15m, 20);
   const sr = detectSupportResistance(candles15m, 90);
+  const orderFlow = analyzeOrderFlowDelta(candles15m, 6);
 
   const indicators15m: TechnicalIndicators = {
     price,
@@ -173,6 +175,12 @@ export function analyzeMultiTimeframe(
     bbMiddle: bb.middle,
     bbLower: bb.lower,
     volumeRatio: volRatio,
+    ...(orderFlow.available
+      ? {
+          takerBuyRatio: orderFlow.takerBuyRatio,
+          takerDeltaRatio: orderFlow.deltaRatio,
+        }
+      : {}),
     nearestSupport: sr.nearestSupport,
     nearestResistance: sr.nearestResistance,
   };
@@ -314,6 +322,24 @@ export function analyzeMultiTimeframe(
   } else if (priceAction.bias === 'BEARISH' && priceAction.label) {
     score -= 8;
     reasons.push(priceAction.label);
+  }
+
+  // 2d. Aggressive Taker Order-Flow Delta & Absorption Guard
+  if (orderFlow.available) {
+    if (orderFlow.bias === 'BULLISH' && orderFlow.label) {
+      score += 8;
+      reasons.push(orderFlow.label);
+    } else if (orderFlow.bias === 'BEARISH' && orderFlow.label) {
+      score -= 8;
+      reasons.push(orderFlow.label);
+    }
+    if (orderFlow.absorption === 'BULLISH_ABSORPTION') {
+      score += 6;
+      reasons.push('Buyer absorption detected on down-move (sell trap)');
+    } else if (orderFlow.absorption === 'BEARISH_ABSORPTION') {
+      score -= 6;
+      reasons.push('Seller absorption detected on up-move (buy trap)');
+    }
   }
 
   // 3. Momentum: MACD (zero-line aware) + RSI (+/- 22)
