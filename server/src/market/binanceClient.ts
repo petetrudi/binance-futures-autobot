@@ -123,6 +123,7 @@ export class BinanceFuturesClient {
   private fapiSignedBannedUntil = 0;
   private exchangeFiltersCache: CacheEntry<Map<string, SymbolFilter>> | null = null;
   private klinesCache = new Map<string, CacheEntry<Candle[]>>();
+  private oiHistoryCache = new Map<string, CacheEntry<number | null>>();
   private accountInfoCache: CacheEntry<BinanceAccountInfo> | null = null;
   private lastKnownAccountInfo: BinanceAccountInfo | null = null;
   private positionRisksCache: CacheEntry<BinanceExchangePosition[]> | null = null;
@@ -825,5 +826,48 @@ export class BinanceFuturesClient {
     }
 
     return combined;
+  }
+
+  /**
+   * Fetches recent Binance Futures Open Interest percentage change (5m cached, public endpoint)
+   * to confirm whether fresh leveraged positions support a breakout/trend.
+   */
+  async getOpenInterestChangePct(
+    symbol: string,
+    period: '5m' | '15m' | '1h' = '15m',
+    limit = 5,
+  ): Promise<number | null> {
+    const sym = symbol.toUpperCase();
+    const cacheKey = `${sym}:${period}:${limit}`;
+    const cached = this.oiHistoryCache.get(cacheKey);
+    if (cached && Date.now() < cached.expiresAt) {
+      return cached.data;
+    }
+
+    const base = this.mode === 'LIVE' || !this.customFapiUrl.trim() ? LIVE_FAPI_URL : this.getFapiBaseUrl();
+    const url = `${base}/futures/data/openInterestHist?symbol=${encodeURIComponent(sym)}&period=${period}&limit=${limit}`;
+    const res = await this.fetchJson<Array<{ sumOpenInterestValue?: string; sumOpenInterest?: string }>>(
+      url,
+      { timeoutMs: 4500 },
+    );
+
+    let pct: number | null = null;
+    if (res.ok && Array.isArray(res.data) && res.data.length >= 2) {
+      const firstVal = Number(
+        res.data[0]?.sumOpenInterestValue ?? res.data[0]?.sumOpenInterest ?? 0,
+      );
+      const lastVal = Number(
+        res.data.at(-1)?.sumOpenInterestValue ?? res.data.at(-1)?.sumOpenInterest ?? 0,
+      );
+      if (Number.isFinite(firstVal) && firstVal > 0 && Number.isFinite(lastVal) && lastVal > 0) {
+        pct = ((lastVal - firstVal) / firstVal) * 100;
+      }
+    }
+
+    this.oiHistoryCache.set(cacheKey, {
+      data: pct,
+      expiresAt: Date.now() + 5 * 60_000,
+    });
+    return pct;
   }
 }

@@ -536,3 +536,33 @@ export function analyzeOrderFlowDelta(
     label,
   };
 }
+
+/**
+ * Computes the Choppiness Index (0..100) over the given lookback window:
+ * values >= 61.8 indicate sideways/choppy consolidation; <= 38.2 indicate clean directional trending.
+ */
+export function choppinessIndex(candles: Candle[], period = 14): number {
+  if (candles.length < period + 1 || period < 2) return 50;
+  const start = candles.length - period;
+  let sumTr = 0;
+  let highestHigh = -Infinity;
+  let lowestLow = Infinity;
+
+  for (let i = start; i < candles.length; i++) {
+    const cur = candles[i]!;
+    const prevClose = candles[i - 1]!.close;
+    const tr = Math.max(
+      cur.high - cur.low,
+      Math.abs(cur.high - prevClose),
+      Math.abs(cur.low - prevClose),
+    );
+    sumTr += tr;
+    if (cur.high > highestHigh) highestHigh = cur.high;
+    if (cur.low < lowestLow) lowestLow = cur.low;
+  }
+
+  const range = highestHigh - lowestLow;
+  if (range <= 0 || sumTr <= 0) return 50;
+  const raw = (100 * Math.log10(sumTr / range)) / Math.log10(period);
+  return Math.max(0, Math.min(100, raw));
+}

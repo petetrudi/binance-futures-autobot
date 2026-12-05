@@ -15,6 +15,7 @@ export interface DecisionInput {
   btcChange15mPct?: number;
   btcTrend1h?: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
   btcTrend15m?: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
+  oiChangePct?: number | null;
   strategyConfig?: StrategyConfig;
 }
 
@@ -29,6 +30,7 @@ export function evaluateSignal({
   btcChange15mPct = 0,
   btcTrend1h = 'NEUTRAL',
   btcTrend15m = 'NEUTRAL',
+  oiChangePct = null,
   strategyConfig = DEFAULT_STRATEGY_CONFIG,
 }: DecisionInput): TradeSignal {
   const reasons = [...technical.reasons, ...newsContext.headlineSummaries.slice(0, 2)];
@@ -141,6 +143,17 @@ export function evaluateSignal({
     if (rawSide === 'SHORT' && takerDeltaRatio >= 0.18 && confidence < 78) {
       vetoReasons.push(
         `Heavy opposing taker buy flow (${((technical.indicators15m.takerBuyRatio ?? 0.5) * 100).toFixed(0)}%) blocks SHORT`,
+      );
+    }
+  }
+
+  // Open Interest confirmation: rising OI confirms new positions; steep contraction warns of short-covering/liquidation fakeout
+  if (typeof oiChangePct === 'number' && Number.isFinite(oiChangePct) && rawSide !== null) {
+    if (oiChangePct >= 1.2) {
+      reasons.push(`Open Interest rising (+${oiChangePct.toFixed(2)}%) confirms trend participation`);
+    } else if (oiChangePct <= -2.5 && confidence < 78) {
+      vetoReasons.push(
+        `Open Interest contracting (${oiChangePct.toFixed(2)}%) — likely fakeout/short-covering move`,
       );
     }
   }

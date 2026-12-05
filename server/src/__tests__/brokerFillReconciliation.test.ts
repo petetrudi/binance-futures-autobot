@@ -144,6 +144,7 @@ describe('BinanceFuturesBroker fill reconciliation', () => {
 
     const mockClient = {
       getPositionRisks: vi.fn().mockResolvedValue([]),
+      invalidateAccountCaches: vi.fn(),
       getUserTrades: vi.fn().mockResolvedValue([
         {
           id: 'ut-anom-1',
@@ -336,5 +337,80 @@ describe('BinanceFuturesBroker fill reconciliation', () => {
     } finally {
       fetchSpy.mockRestore();
     }
+  });
+
+  it('reconciles exchange closure immediately without warning spam when trailing SL hits Binance -4509', async () => {
+    const db = new BotDatabase(':memory:');
+    const openedAt = Date.now() - 2 * 3_600_000;
+    const pos = {
+      id: 'pos-4509-1',
+      mode: 'TESTNET' as const,
+      symbol: 'ETHUSDT',
+      side: 'SHORT' as const,
+      status: 'OPEN' as const,
+      entryPrice: 1386.78,
+      markPrice: 1270,
+      quantity: 0.083,
+      remainingQuantity: 0.02,
+      leverage: 5,
+      isolatedMargin: 5.5,
+      stopLoss: 1300,
+      takeProfit1: 1340,
+      takeProfit2: 1300,
+      takeProfit3: 1250,
+      tp1Hit: true,
+      tp2Hit: true,
+      trailingActive: true,
+      peakPrice: 1260,
+      entryAtr: 15,
+      liquidationPrice: 1650,
+      unrealizedPnl: 2.3,
+      realizedPnl: 5.0,
+      feesPaid: 0.06,
+      confidence: 82,
+      entryReasons: ['Trend'],
+      closeReason: null,
+      slOrderId: 'old-algo-1',
+      tpOrderId: null,
+      openedAt,
+      closedAt: null,
+    };
+    db.upsertPosition(pos);
+
+    const onWarn = vi.fn();
+    const mockClient = {
+      cancelOrder: vi.fn().mockResolvedValue(undefined),
+      placeConditionalCloseOrder: vi
+        .fn()
+        .mockRejectedValue(
+          new Error(
+            'Binance API POST /fapi/v1/algoOrder failed (400): {"code":-4509,"msg":"Time in Force (TIF) GTE can only be used with open positions."}',
+          ),
+        ),
+      getPositionRisks: vi.fn().mockResolvedValue([]),
+      getUserTrades: vi.fn().mockResolvedValue([
+        {
+          id: 'ut-4509',
+          orderId: 'ord-4509',
+          symbol: 'ETHUSDT',
+          side: 'BUY',
+          price: 1265.93,
+          qty: 0.02,
+          realizedPnl: 2.41,
+          commission: 0.01,
+          time: Date.now(),
+        },
+      ]),
+      invalidateAccountCaches: vi.fn(),
+    };
+
+    const broker = new BinanceFuturesBroker('TESTNET', db, mockClient as never, onWarn);
+    const synced = await broker.updateStopLoss(pos, 1265.93, 1260, BTC_FILTER, true);
+
+    expect(synced.status).toBe('CLOSED');
+    expect(onWarn).not.toHaveBeenCalled();
+    expect(mockClient.invalidateAccountCaches).toHaveBeenCalled();
+
+    db.close();
   });
 });

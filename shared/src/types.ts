@@ -93,6 +93,8 @@ export interface TechnicalIndicators {
   volumeRatio: number;
   takerBuyRatio?: number;
   takerDeltaRatio?: number;
+  choppiness14?: number;
+  oiChange15mPct?: number;
   nearestSupport: number | null;
   nearestResistance: number | null;
 }

@@ -4,6 +4,7 @@ import {
   analyzeOrderFlowDelta,
   atr,
   bollingerBands,
+  choppinessIndex,
   detectBollingerSqueezeBreakout,
   detectPriceActionPattern,
   detectRsiDivergence,
@@ -189,5 +190,13 @@ describe('Technical indicators engine', () => {
     const resTrap = analyzeOrderFlowDelta(downWithBuyerAbsorption, 6);
     expect(resTrap.available).toBe(true);
     expect(resTrap.absorption).toBe('BULLISH_ABSORPTION');
+  });
+
+  it('distinguishes clean trend from sideways chop using Choppiness Index', () => {
+    const cleanTrend = makeTrendCandles(40, 100, 0.8, 0.001, 15 * 60_000);
+    const choppy = makeChopCandles(40, 100, 0.006, 15 * 60_000);
+
+    expect(choppinessIndex(cleanTrend, 14)).toBeLessThan(38.2);
+    expect(choppinessIndex(choppy, 14)).toBeGreaterThan(55);
   });
 });

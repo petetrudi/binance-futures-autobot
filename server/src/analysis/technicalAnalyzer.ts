@@ -13,6 +13,7 @@ import {
   analyzeOrderFlowDelta,
   atr,
   bollingerBands,
+  choppinessIndex,
   detectBollingerSqueezeBreakout,
   detectPriceActionPattern,
   detectRsiDivergence,
@@ -54,7 +55,10 @@ function classifyRegime(
   trend4h: 'BULLISH' | 'BEARISH' | 'NEUTRAL',
   trend1h: 'BULLISH' | 'BEARISH' | 'NEUTRAL',
 ): MarketRegime {
-  if (ind.atrPct > 3.2 && ind.adx14 < 22) {
+  if (
+    (ind.atrPct > 3.2 && ind.adx14 < 22) ||
+    (ind.atrPct > 2.6 && (ind.choppiness14 ?? 50) >= 64)
+  ) {
     return 'HIGH_VOLATILITY_CHOP';
   }
   if (
@@ -154,6 +158,7 @@ export function analyzeMultiTimeframe(
   const volRatio = volumeRatio(candles15m, 20);
   const sr = detectSupportResistance(candles15m, 90);
   const orderFlow = analyzeOrderFlowDelta(candles15m, 6);
+  const chop14 = choppinessIndex(candles15m, 14);
 
   const indicators15m: TechnicalIndicators = {
     price,
@@ -181,6 +186,7 @@ export function analyzeMultiTimeframe(
           takerDeltaRatio: orderFlow.deltaRatio,
         }
       : {}),
+    choppiness14: Number(chop14.toFixed(1)),
     nearestSupport: sr.nearestSupport,
     nearestResistance: sr.nearestResistance,
   };
@@ -455,6 +461,12 @@ export function analyzeMultiTimeframe(
   } else if (regime === 'RANGING' || regime === 'HIGH_VOLATILITY_CHOP') {
     // Dampen trend score in ranging or choppy regimes unless backed by a high-volume Bollinger Squeeze breakout
     score *= bbBreakout !== 'NONE' ? 0.75 : 0.45;
+  } else if (chop14 >= 61.8 && bbBreakout === 'NONE') {
+    score *= 0.75;
+    reasons.push(`Elevated choppiness (${chop14.toFixed(1)}) — trend dampened`);
+  } else if (chop14 <= 38.2 && Math.abs(score) >= 25) {
+    score += Math.sign(score) * 6;
+    reasons.push(`Clean trend efficiency (CHOP ${chop14.toFixed(1)})`);
   }
 
   const technicalScore = clamp(Math.round(score), -100, 100);

@@ -590,7 +590,7 @@ export class BinanceFuturesBroker implements ExecutionBroker {
     const tp2Price = formatPrice(fillPrice + sign * tp2Offset, filter);
     const tp3Price = formatPrice(fillPrice + sign * tp3Offset, filter);
 
-    const [slOrderId, tpOrderId] = await Promise.all([
+    const [slAttempt, tpOrderId] = await Promise.all([
       this.placeStopLossOrderSafe(
         signal.symbol,
         closeSide,
@@ -610,6 +610,7 @@ export class BinanceFuturesBroker implements ExecutionBroker {
             .catch(() => null)
         : Promise.resolve(null),
     ]);
+    const slOrderId = slAttempt.orderId;
 
     const notional = fillPrice * qty;
     const fee =
@@ -699,12 +700,17 @@ export class BinanceFuturesBroker implements ExecutionBroker {
       if (position.slOrderId) {
         await this.client.cancelOrder(position.symbol, position.slOrderId);
       }
-      const newSlOrderId = await this.placeStopLossOrderSafe(
+      const slAttempt = await this.placeStopLossOrderSafe(
         position.symbol,
         closeSide,
         formattedSl,
         `bot_${stage.toLowerCase()}sl_${position.symbol}_${now}`.slice(0, 32),
       );
+      if (slAttempt.positionGone) {
+        await this.reconcileStartup();
+        const latest = this.db.getPositionById(position.id);
+        if (latest) return latest;
+      }
       const updated = buildPartialUpdatedPosition(
         position,
         stage,
@@ -714,7 +720,7 @@ export class BinanceFuturesBroker implements ExecutionBroker {
         position.remainingQuantity,
         0,
         0,
-        newSlOrderId,
+        slAttempt.orderId,
       );
       this.db.upsertPosition(updated);
       return updated;
@@ -771,12 +777,13 @@ export class BinanceFuturesBroker implements ExecutionBroker {
       if (position.slOrderId) {
         await this.client.cancelOrder(position.symbol, position.slOrderId);
       }
-      newSlOrderId = await this.placeStopLossOrderSafe(
+      const slAttempt = await this.placeStopLossOrderSafe(
         position.symbol,
         closeSide,
         formattedSl,
         `bot_${stage.toLowerCase()}sl_${position.symbol}_${now}`.slice(0, 32),
       );
+      newSlOrderId = slAttempt.orderId;
     } else {
       await this.client.cancelAllOpenOrders(position.symbol);
       newSlOrderId = null;
@@ -842,19 +849,24 @@ export class BinanceFuturesBroker implements ExecutionBroker {
     if (position.slOrderId) {
       await this.client.cancelOrder(position.symbol, position.slOrderId);
     }
-    const newSlOrderId = await this.placeStopLossOrderSafe(
+    const slAttempt = await this.placeStopLossOrderSafe(
       position.symbol,
       closeSide,
       formattedSl,
       `bot_tsl_${position.symbol}_${now}`.slice(0, 32),
     );
+    if (slAttempt.positionGone) {
+      await this.reconcileStartup();
+      const latest = this.db.getPositionById(position.id);
+      if (latest) return latest;
+    }
 
     const updated: Position = {
       ...position,
       stopLoss: formattedSl,
       peakPrice: newPeakPrice,
       trailingActive: position.trailingActive || activateTrailing,
-      slOrderId: newSlOrderId,
+      slOrderId: slAttempt.orderId,
     };
     this.db.upsertPosition(updated);
     return updated;
@@ -1060,6 +1072,7 @@ export class BinanceFuturesBroker implements ExecutionBroker {
           exchangeOrderId: null,
           createdAt: closeTs,
         });
+        this.client.invalidateAccountCaches?.();
       }
     }
 
@@ -1119,23 +1132,28 @@ export class BinanceFuturesBroker implements ExecutionBroker {
     closeSide: 'BUY' | 'SELL',
     stopPrice: number,
     clientOrderId: string,
-  ): Promise<string | null> {
+  ): Promise<{ orderId: string | null; positionGone: boolean }> {
     try {
-      return await this.client.placeConditionalCloseOrder({
+      const orderId = await this.client.placeConditionalCloseOrder({
         symbol,
         side: closeSide,
         type: 'STOP_MARKET',
         stopPrice,
         clientOrderId,
       });
+      return { orderId, positionGone: false };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      this.onWarn?.(
-        'Broker',
-        `Failed to place STOP_MARKET SL on ${symbol} @ ${stopPrice}: ${msg}`,
-        { error: msg },
-      );
-      return null;
+      // -4509 / -2022 means Binance already closed the position right before this tick
+      const positionGone = msg.includes('-4509') || msg.includes('-2022');
+      if (!positionGone) {
+        this.onWarn?.(
+          'Broker',
+          `Failed to place STOP_MARKET SL on ${symbol} @ ${stopPrice}: ${msg}`,
+          { error: msg },
+        );
+      }
+      return { orderId: null, positionGone };
     }
   }
 
@@ -1252,19 +1270,23 @@ export class BinanceFuturesBroker implements ExecutionBroker {
 
     const formattedSl = formatPrice(position.stopLoss, filter);
     const closeSide: 'BUY' | 'SELL' = isLong ? 'SELL' : 'BUY';
-    const newSlOrderId = await this.placeStopLossOrderSafe(
+    const slAttempt = await this.placeStopLossOrderSafe(
       position.symbol,
       closeSide,
       formattedSl,
       `bot_wdsl_${position.symbol}_${Date.now()}`.slice(0, 32),
     );
-    if (!newSlOrderId) {
+    if (slAttempt.positionGone) {
+      await this.reconcileStartup();
+      return 'OK';
+    }
+    if (!slAttempt.orderId) {
       return 'FAILED';
     }
     this.db.upsertPosition({
       ...position,
       stopLoss: formattedSl,
-      slOrderId: newSlOrderId,
+      slOrderId: slAttempt.orderId,
     });
     return 'REPAIRED';
   }

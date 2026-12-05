@@ -295,5 +295,16 @@ describe('Decision fusion engine', () => {
     expect(flowBlocked.vetoReasons.some((r) => r.toLowerCase().includes('taker sell flow'))).toBe(
       true,
     );
+
+    // 4. Steep Open Interest contraction (-3.1%) blocks moderate-confidence breakout fakeouts
+    const oiBlocked = evaluateSignal({
+      technical: makeTechnical({ symbol: 'SOLUSDT', technicalScore: 68 }),
+      newsContext: makeNews({ newsScore: 5, dominantSentiment: 'NEUTRAL' }),
+      btcChange1hPct: 0.2,
+      oiChangePct: -3.1,
+      strategyConfig: DEFAULT_STRATEGY_CONFIG,
+    });
+    expect(oiBlocked.action).toBe('HOLD');
+    expect(oiBlocked.vetoReasons.some((r) => r.includes('Open Interest contracting'))).toBe(true);
   });
 });

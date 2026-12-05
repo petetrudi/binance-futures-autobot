@@ -439,6 +439,26 @@ export class BotOrchestrator extends EventEmitter {
             strategyConfig: this.strategyConfig,
           });
 
+          // Fetch Binance Futures Open Interest confirmation ONLY for actionable candidates (cached 5m)
+          if (signal.action !== 'HOLD') {
+            const oiChangePct = await this.binanceClient
+              .getOpenInterestChangePct(candidate.symbol)
+              .catch(() => null);
+            if (oiChangePct !== null) {
+              tech.indicators15m.oiChange15mPct = Number(oiChangePct.toFixed(2));
+              signal = evaluateSignal({
+                technical: tech,
+                newsContext: newsCtx,
+                btcChange1hPct,
+                btcChange15mPct,
+                btcTrend1h,
+                btcTrend15m,
+                oiChangePct,
+                strategyConfig: this.strategyConfig,
+              });
+            }
+          }
+
           // Handle emergency exit only when Black Swan news direction threatens the open position
           if (signal.emergencyCloseRequired) {
             const openPos = this.db
@@ -525,16 +545,27 @@ export class BotOrchestrator extends EventEmitter {
                   this.emitSnapshotUpdate();
                 } catch (execErr) {
                   const msg = execErr instanceof Error ? execErr.message : String(execErr);
+                  if (msg.includes('-2019')) {
+                    this.binanceClient.invalidateAccountCaches();
+                  }
                   signal = {
                     ...signal,
                     vetoReasons: [...signal.vetoReasons, `Execution: ${msg}`],
                   };
-                  this.log(
-                    'ERROR',
-                    'Execution',
-                    `Failed to open ${signal.action} ${candidate.symbol}: ${msg}`,
-                    { maxQty: filter.maxQty, quantity: riskEval.quantity },
-                  );
+                  const warnKey = `exec:${candidate.symbol}`;
+                  const lastExecWarn = this.scannerSkipWarnAt.get(warnKey) ?? 0;
+                  const nowTs = Date.now();
+                  if (!msg.includes('-2019') || nowTs - lastExecWarn >= 15 * 60_000) {
+                    if (msg.includes('-2019')) {
+                      this.scannerSkipWarnAt.set(warnKey, nowTs);
+                    }
+                    this.log(
+                      'ERROR',
+                      'Execution',
+                      `Failed to open ${signal.action} ${candidate.symbol}: ${msg}`,
+                      { maxQty: filter.maxQty, quantity: riskEval.quantity },
+                    );
+                  }
                 }
               } else if (riskEval.rejectionReason) {
                 signal = {
@@ -744,7 +775,14 @@ export class BotOrchestrator extends EventEmitter {
             filter,
             decision.activateTrailing,
           );
-          if (!decision.activateTrailing && updated.stopLoss !== pos.stopLoss) {
+          if (updated.status === 'CLOSED') {
+            this.log(
+              updated.realizedPnl >= 0 ? 'SUCCESS' : 'WARN',
+              'Position',
+              `Synced exchange-closed ${pos.side} ${pos.symbol}: PnL ${updated.realizedPnl >= 0 ? '+' : ''}${updated.realizedPnl.toFixed(2)} USDT`,
+            );
+            this.emitSnapshotUpdate();
+          } else if (!decision.activateTrailing && updated.stopLoss !== pos.stopLoss) {
             this.log(
               'INFO',
               'Position',

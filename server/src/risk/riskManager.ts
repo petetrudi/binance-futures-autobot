@@ -157,7 +157,7 @@ export function evaluateRisk({
   const desiredNotional = riskBudgetUsdt / stopDistPct;
 
   const maxMarginUsdt = Math.min(
-    effectiveAvailable * 0.95,
+    effectiveAvailable * 0.9,
     effectiveEquity * (riskConfig.maxMarginPerTradePct / 100),
   );
   const maxNotionalByMargin = maxMarginUsdt * leverage;
@@ -174,7 +174,8 @@ export function evaluateRisk({
   const actualNotional = quantity * entry;
   const requiredMarginUsdt = actualNotional / leverage;
   const feeBuffer = actualNotional * ((riskConfig.takerFeePct * 2) / 100);
-  if (requiredMarginUsdt + feeBuffer > account.availableBalance) {
+  // Reserve a 5% initial-margin cushion to avoid Binance -2019 during concurrent slot rotation
+  if (requiredMarginUsdt * 1.05 + feeBuffer > account.availableBalance) {
     return reject('Insufficient available margin balance', leverage);
   }
 
