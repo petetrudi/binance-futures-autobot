@@ -196,6 +196,22 @@ export function evaluateSignal({
     }
   }
 
+  // Anti-chasing guard: avoid entering far from EMA 9 after a vertical spike unless high-volume or squeeze breakout
+  const ema9DistAtr = technical.indicators15m.ema9DistanceAtr;
+  const isSqueezeBreakout = technical.reasons.some((r) => r.includes('Bollinger Squeeze'));
+  if (typeof ema9DistAtr === 'number' && technical.indicators15m.volumeRatio < 2.0 && !isSqueezeBreakout) {
+    if (rawSide === 'LONG' && ema9DistAtr > 1.9) {
+      vetoReasons.push(
+        `Overextended above EMA 9 (${ema9DistAtr.toFixed(2)} ATR) — wait for pullback before entry`,
+      );
+    }
+    if (rawSide === 'SHORT' && ema9DistAtr < -1.9) {
+      vetoReasons.push(
+        `Overextended below EMA 9 (${Math.abs(ema9DistAtr).toFixed(2)} ATR) — wait for pullback before entry`,
+      );
+    }
+  }
+
   if (confidence < strategyConfig.minConfidence) {
     vetoReasons.push(
       `Confidence ${confidence}% below threshold ${strategyConfig.minConfidence}%`,

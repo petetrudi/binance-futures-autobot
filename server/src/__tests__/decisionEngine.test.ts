@@ -306,5 +306,23 @@ describe('Decision fusion engine', () => {
     });
     expect(oiBlocked.action).toBe('HOLD');
     expect(oiBlocked.vetoReasons.some((r) => r.includes('Open Interest contracting'))).toBe(true);
+
+    // 5. Anti-chasing guard blocks entries stretched > 1.9 ATR past EMA 9 without massive breakout volume
+    const chasedLong = evaluateSignal({
+      technical: makeTechnical({
+        symbol: 'STRKUSDT',
+        technicalScore: 82,
+        indicators15m: {
+          ...base.indicators15m,
+          ema9DistanceAtr: 2.15,
+          volumeRatio: 1.35,
+        },
+      }),
+      newsContext: makeNews({ newsScore: 0, dominantSentiment: 'NEUTRAL' }),
+      btcChange1hPct: 0.2,
+      strategyConfig: DEFAULT_STRATEGY_CONFIG,
+    });
+    expect(chasedLong.action).toBe('HOLD');
+    expect(chasedLong.vetoReasons.some((r) => r.toLowerCase().includes('overextended'))).toBe(true);
   });
 });

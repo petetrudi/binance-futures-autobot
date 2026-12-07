@@ -95,6 +95,7 @@ export interface TechnicalIndicators {
   takerDeltaRatio?: number;
   choppiness14?: number;
   oiChange15mPct?: number;
+  ema9DistanceAtr?: number;
   nearestSupport: number | null;
   nearestResistance: number | null;
 }

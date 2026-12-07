@@ -305,6 +305,29 @@ export class BinanceFuturesClient {
       return new Map();
     }
 
+    let maxLeverageBySymbol = new Map<string, number>();
+    if (this.apiKey && this.apiSecret && Date.now() >= this.fapiSignedBannedUntil) {
+      try {
+        const brackets = await this.signedRequest<
+          Array<{
+            symbol?: string;
+            brackets?: Array<{ initialLeverage?: number }>;
+          }>
+        >('GET', '/fapi/v1/leverageBracket');
+        if (Array.isArray(brackets)) {
+          for (const b of brackets) {
+            const symName = String(b.symbol ?? '');
+            const topLev = Number(b.brackets?.[0]?.initialLeverage ?? 0);
+            if (symName && Number.isFinite(topLev) && topLev > 0) {
+              maxLeverageBySymbol.set(symName, topLev);
+            }
+          }
+        }
+      } catch {
+        // Non-fatal: fall back to safe default maxLeverage=50 if leverageBracket unavailable
+      }
+    }
+
     const map = new Map<string, SymbolFilter>();
     for (const sym of res.data.symbols) {
       if (
@@ -338,7 +361,7 @@ export class BinanceFuturesClient {
         minQty: Number(lotFilter?.minQty ?? 0.001),
         maxQty: effectiveMaxQty,
         minNotional: Number(minNotionalFilter?.notional ?? 5),
-        maxLeverage: 50,
+        maxLeverage: maxLeverageBySymbol.get(sym.symbol) ?? 50,
       });
     }
 
@@ -579,7 +602,7 @@ export class BinanceFuturesClient {
 
   // --- Signed Trading Endpoints (TESTNET / LIVE) ---
 
-  async setIsolatedMarginAndLeverage(symbol: string, leverage: number): Promise<void> {
+  async setIsolatedMarginAndLeverage(symbol: string, leverage: number): Promise<number> {
     try {
       await this.signedRequest('POST', '/fapi/v1/marginType', {
         symbol,
@@ -591,10 +614,24 @@ export class BinanceFuturesClient {
       if (!msg.includes('-4046')) throw err;
     }
 
-    await this.signedRequest('POST', '/fapi/v1/leverage', {
-      symbol,
-      leverage,
-    });
+    const attempts = Array.from(new Set([leverage, Math.min(leverage, 3), Math.min(leverage, 2), 1]));
+    let lastErr: unknown;
+    for (const lev of attempts) {
+      try {
+        const res = await this.signedRequest<{ leverage?: number }>('POST', '/fapi/v1/leverage', {
+          symbol,
+          leverage: lev,
+        });
+        const applied = Number(res?.leverage ?? lev);
+        return Number.isFinite(applied) && applied > 0 ? applied : lev;
+      } catch (err) {
+        lastErr = err;
+        const msg = err instanceof Error ? err.message : '';
+        // Step down only if Binance rejects leverage tier (-4028); rethrow any other error
+        if (!msg.includes('-4028')) throw err;
+      }
+    }
+    throw lastErr instanceof Error ? lastErr : new Error('Failed to set leverage');
   }
 
   async placeMarketOrder(params: {

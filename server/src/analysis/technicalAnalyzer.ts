@@ -159,6 +159,8 @@ export function analyzeMultiTimeframe(
   const sr = detectSupportResistance(candles15m, 90);
   const orderFlow = analyzeOrderFlowDelta(candles15m, 6);
   const chop14 = choppinessIndex(candles15m, 14);
+  const safeAtrBase = Math.max(atr14, price * 0.004);
+  const ema9DistanceAtr = safeAtrBase > 0 ? (price - ema9) / safeAtrBase : 0;
 
   const indicators15m: TechnicalIndicators = {
     price,
@@ -187,6 +189,7 @@ export function analyzeMultiTimeframe(
         }
       : {}),
     choppiness14: Number(chop14.toFixed(1)),
+    ema9DistanceAtr: Number(ema9DistanceAtr.toFixed(2)),
     nearestSupport: sr.nearestSupport,
     nearestResistance: sr.nearestResistance,
   };
@@ -294,14 +297,6 @@ export function analyzeMultiTimeframe(
     reasons.push('Confirmed bearish rejection at Resistance');
   }
 
-  if (regime === 'STRONG_TREND_UP' && price - ema9 > safeAtr * 2.5) {
-    score -= 8;
-    reasons.push('Overextended above EMA 9 — pullback risk');
-  } else if (regime === 'STRONG_TREND_DOWN' && ema9 - price > safeAtr * 2.5) {
-    score += 8;
-    reasons.push('Overextended below EMA 9 — snapback risk');
-  }
-
   // 2c. Volatility Breakout, Divergence & Candlestick Price Action Confluence
   const bbBreakout = detectBollingerSqueezeBreakout(candles15m, 20, 2);
   if (bbBreakout === 'BULLISH') {
@@ -310,6 +305,28 @@ export function analyzeMultiTimeframe(
   } else if (bbBreakout === 'BEARISH') {
     score -= 12;
     reasons.push('Bollinger Squeeze bearish breakdown with volume');
+  }
+
+  // Exempt fresh Bollinger Squeeze breakouts from late-trend EMA 9 overextension penalties
+  if (bbBreakout === 'NONE') {
+    if (ema9DistanceAtr > 1.85) {
+      score -= 14;
+      reasons.push(`Overextended above EMA 9 (${ema9DistanceAtr.toFixed(2)} ATR) — pullback risk`);
+    } else if (ema9DistanceAtr < -1.85) {
+      score += 14;
+      reasons.push(`Overextended below EMA 9 (${Math.abs(ema9DistanceAtr).toFixed(2)} ATR) — snapback risk`);
+    }
+
+    if (lastCandle) {
+      const barMoveAtr = (lastCandle.close - lastCandle.open) / safeAtr;
+      if (barMoveAtr > 2.0) {
+        score -= 8;
+        reasons.push('Late bullish impulse candle (> 2.0 ATR) — wait for pullback');
+      } else if (barMoveAtr < -2.0) {
+        score += 8;
+        reasons.push('Late bearish impulse candle (> 2.0 ATR) — wait for pullback');
+      }
+    }
   }
 
   const rsiDiv = detectRsiDivergence(candles15m, 14, 45);

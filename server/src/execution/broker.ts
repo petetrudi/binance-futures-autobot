@@ -12,7 +12,7 @@ import type {
 } from '@bot/shared';
 import type { BotDatabase } from '../db/database.js';
 import type { BinanceFuturesClient } from '../market/binanceClient.js';
-import { formatPrice } from '../market/precision.js';
+import { formatPrice, formatQuantity, meetsMinNotional } from '../market/precision.js';
 import {
   computeUnrealizedPnl,
   resolvePartialCloseQuantity,
@@ -528,16 +528,53 @@ export class BinanceFuturesBroker implements ExecutionBroker {
     const orderSide = side === 'LONG' ? 'BUY' : 'SELL';
     const closeSide = side === 'LONG' ? 'SELL' : 'BUY';
 
-    await this.client.setIsolatedMarginAndLeverage(signal.symbol, riskEval.leverage);
-    const entryRes = await this.client.placeMarketOrder({
-      symbol: signal.symbol,
-      side: orderSide,
-      quantity: riskEval.quantity,
-      clientOrderId: `bot_open_${signal.symbol}_${now}`.slice(0, 32),
-    });
+    const appliedLeverage = await this.client.setIsolatedMarginAndLeverage(
+      signal.symbol,
+      riskEval.leverage,
+    );
+    const effectiveLeverage =
+      typeof appliedLeverage === 'number' && appliedLeverage > 0
+        ? appliedLeverage
+        : riskEval.leverage;
+
+    let orderQty = riskEval.quantity;
+    if (effectiveLeverage < riskEval.leverage) {
+      const scaled = formatQuantity(
+        orderQty * (effectiveLeverage / riskEval.leverage),
+        filter,
+      );
+      if (scaled > 0 && meetsMinNotional(scaled, signal.entryPrice, filter)) {
+        orderQty = scaled;
+      }
+    }
+
+    let entryRes;
+    try {
+      entryRes = await this.client.placeMarketOrder({
+        symbol: signal.symbol,
+        side: orderSide,
+        quantity: orderQty,
+        clientOrderId: `bot_open_${signal.symbol}_${now}`.slice(0, 32),
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (!msg.includes('-2019')) throw err;
+      this.client.invalidateAccountCaches();
+      const reducedQty = formatQuantity(orderQty * 0.78, filter);
+      if (reducedQty <= 0 || !meetsMinNotional(reducedQty, signal.entryPrice, filter)) {
+        throw err;
+      }
+      orderQty = reducedQty;
+      entryRes = await this.client.placeMarketOrder({
+        symbol: signal.symbol,
+        side: orderSide,
+        quantity: orderQty,
+        clientOrderId: `bot_openr_${signal.symbol}_${now}`.slice(0, 32),
+      });
+    }
 
     let fillPrice = entryRes.avgPrice;
-    let qty = entryRes.executedQty > 0 ? entryRes.executedQty : riskEval.quantity;
+    let qty = entryRes.executedQty > 0 ? entryRes.executedQty : orderQty;
     let actualEntryFee: number | null = null;
 
     // Reconcile exact exchange entry fill price & fee immediately (handles avgPrice=0 on Testnet MARKET orders)
@@ -626,8 +663,8 @@ export class BinanceFuturesBroker implements ExecutionBroker {
       markPrice: fillPrice,
       quantity: qty,
       remainingQuantity: qty,
-      leverage: riskEval.leverage,
-      isolatedMargin: notional / riskEval.leverage,
+      leverage: effectiveLeverage,
+      isolatedMargin: notional / effectiveLeverage,
       stopLoss: slPrice,
       takeProfit1: tp1Price,
       takeProfit2: tp2Price,
@@ -638,7 +675,7 @@ export class BinanceFuturesBroker implements ExecutionBroker {
       peakPrice: fillPrice,
       entryAtr: signal.atr,
       liquidationPrice: formatPrice(
-        estimateIsolatedLiquidationPrice(fillPrice, riskEval.leverage, side),
+        estimateIsolatedLiquidationPrice(fillPrice, effectiveLeverage, side),
         filter,
       ),
       unrealizedPnl: 0,
