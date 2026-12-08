@@ -87,6 +87,8 @@ export class BotOrchestrator extends EventEmitter {
   private geminiCooldownUntilMs = 0;
   private lastGeminiBatchAt = 0;
   private scannerSkipWarnAt = new Map<string, number>();
+  private marginCooldownUntil = new Map<string, number>();
+  private static readonly MARGIN_RETRY_COOLDOWN_MS = 60 * 60_000;
   private lastTickAt: number | null = null;
   private lastTickBroadcastAt = 0;
   private lastTickSignature = '';
@@ -482,18 +484,35 @@ export class BotOrchestrator extends EventEmitter {
             !this.killSwitchActive &&
             this.strategyConfig.enableAutoTrading
           ) {
+            const nowExec = Date.now();
+            const marginCooldownUntilTs = this.marginCooldownUntil.get(candidate.symbol) ?? 0;
             const openPositions = this.db.getOpenPositions(this.mode);
             const pacingRejection = evaluateCorrelationPacing(
               signal.action,
               openPositions,
               openedThisCycleBySide[signal.action],
             );
-            if (pacingRejection) {
+            if (marginCooldownUntilTs > nowExec) {
+              const minsLeft = Math.ceil((marginCooldownUntilTs - nowExec) / 60_000);
+              signal = {
+                ...signal,
+                vetoReasons: [
+                  ...signal.vetoReasons,
+                  `Execution: Margin cooldown (${minsLeft}m) after repeated -2019`,
+                ],
+              };
+            } else if (pacingRejection) {
+              if (marginCooldownUntilTs > 0) {
+                this.marginCooldownUntil.delete(candidate.symbol);
+              }
               signal = {
                 ...signal,
                 vetoReasons: [...signal.vetoReasons, `Risk: ${pacingRejection}`],
               };
             } else {
+              if (marginCooldownUntilTs > 0) {
+                this.marginCooldownUntil.delete(candidate.symbol);
+              }
               const account = await this.broker.getAccountSummary(
                 openPositions,
                 this.riskConfig,
@@ -521,6 +540,7 @@ export class BotOrchestrator extends EventEmitter {
                     filter,
                     this.riskConfig,
                   );
+                  this.marginCooldownUntil.delete(candidate.symbol);
                   openedThisCycleBySide[signal.action] += 1;
                   signal = { ...signal, executed: true };
                   this.log(
@@ -545,8 +565,14 @@ export class BotOrchestrator extends EventEmitter {
                   this.emitSnapshotUpdate();
                 } catch (execErr) {
                   const msg = execErr instanceof Error ? execErr.message : String(execErr);
-                  if (msg.includes('-2019')) {
+                  const isMarginReject = msg.includes('-2019');
+                  const nowTs = Date.now();
+                  if (isMarginReject) {
                     this.binanceClient.invalidateAccountCaches();
+                    this.marginCooldownUntil.set(
+                      candidate.symbol,
+                      nowTs + BotOrchestrator.MARGIN_RETRY_COOLDOWN_MS,
+                    );
                   }
                   signal = {
                     ...signal,
@@ -554,15 +580,19 @@ export class BotOrchestrator extends EventEmitter {
                   };
                   const warnKey = `exec:${candidate.symbol}`;
                   const lastExecWarn = this.scannerSkipWarnAt.get(warnKey) ?? 0;
-                  const nowTs = Date.now();
-                  if (!msg.includes('-2019') || nowTs - lastExecWarn >= 15 * 60_000) {
-                    if (msg.includes('-2019')) {
+                  if (
+                    !isMarginReject ||
+                    nowTs - lastExecWarn >= BotOrchestrator.MARGIN_RETRY_COOLDOWN_MS
+                  ) {
+                    if (isMarginReject) {
                       this.scannerSkipWarnAt.set(warnKey, nowTs);
                     }
                     this.log(
-                      'ERROR',
+                      isMarginReject ? 'WARN' : 'ERROR',
                       'Execution',
-                      `Failed to open ${signal.action} ${candidate.symbol}: ${msg}`,
+                      isMarginReject
+                        ? `Skipped ${signal.action} ${candidate.symbol} (-2019 margin reject after size retries; cooling down 60m)`
+                        : `Failed to open ${signal.action} ${candidate.symbol}: ${msg}`,
                       { maxQty: filter.maxQty, quantity: riskEval.quantity },
                     );
                   }

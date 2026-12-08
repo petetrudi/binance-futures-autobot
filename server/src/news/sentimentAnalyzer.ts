@@ -46,9 +46,15 @@ const RECOVERY_PATTERN =
 const NON_CRISIS_CYBER_TEST_PATTERN =
   /\b(?:hacking\s+test|penetration\s+test|pentest|bug\s+bounty|capture\s+the\s+flag|\bctf\b|cyber(?:security)?\s+(?:test|benchmark|competition|drill|exercise)|vulnerability\s+disclosure)\b/i;
 
+const CORPORATE_RANSOM_PATTERN =
+  /\bransomware\b|\b(?:hackers?|attackers?|extortionists?|threat\s+actors?)\s+(?:demand(?:s|ed|ing)?|extort(?:s|ed|ing)?)\b|\bdemand(?:s|ed|ing)?\s+(?:\$[\d.,]+\s*(?:million|billion|m|b|k)?\s+)?(?:in\s+)?(?:bitcoin|btc|monero|xmr|crypto(?:currency)?)\b|\b(?:(?:probes?|investigates?|confirms?|reports?)\s+(?:a\s+)?)?(?:data|security)\s+breach\b[\s\S]{0,80}\b(?:hackers?|demand(?:s|ed|ing)?|ransom|monero|xmr)\b|\bprobes?\s+breach\b[\s\S]{0,80}\b(?:hackers?|demand(?:s|ed|ing)?|ransom|monero|xmr)\b/i;
+
+const CRYPTO_INFRASTRUCTURE_TARGET_PATTERN =
+  /\b(?:crypto(?:currency)?[\s-]*exchange|defi|protocol|bridge|smart[\s-]?contract|hot[\s-]?wallet|liquidity[\s-]?pool|dex|cex|binance|coinbase|bybit|okx|kraken|hyperliquid|bitget)\b/i;
+
 /**
  * Returns true when a headline/summary is negated, recovered/returned, retrospective/legal,
- * or a non-crisis cybersecurity benchmark rather than an active market Black Swan.
+ * corporate ransomware extortion, or a non-crisis cybersecurity benchmark rather than an active crypto Black Swan.
  */
 export function shouldSuppressBlackSwan(title: string, body = ''): boolean {
   const text = `${title}. ${body}`.trim();
@@ -58,6 +64,12 @@ export function shouldSuppressBlackSwan(title: string, body = ''): boolean {
   const hasActiveCrisis = ACTIVE_CRISIS_PATTERNS.some((pat) => pat.test(text));
   if (hasActiveCrisis) {
     return false;
+  }
+  if (
+    CORPORATE_RANSOM_PATTERN.test(text) &&
+    !CRYPTO_INFRASTRUCTURE_TARGET_PATTERN.test(text)
+  ) {
+    return true;
   }
   return (
     RETROSPECTIVE_OR_LEGAL_PATTERN.test(text) ||
@@ -280,7 +292,7 @@ export async function analyzeArticlesBatch(
         model: options.model || 'gemini-3.8-flash',
         store: false,
         system_instruction:
-          'You are an institutional crypto futures quantitative analyst. Score each news item for short-to-intraday Binance USD-M Futures impact (-100 extreme bearish to +100 extreme bullish). Map coins to Binance perpetual symbols like BTCUSDT, ETHUSDT, SOLUSDT, 1000PEPEUSDT, or MARKET for macro/Fed/SEC/market-wide news. Flag isBlackSwan=true only for active, unrecovered verified exchange hacks, exploits, delistings, insolvency, or sudden severe trading halts; never flag Black Swan for recovered/returned funds, legal settlements, restored services, retrospectives, or non-crypto AI/cybersecurity tests.',
+          'You are an institutional crypto futures quantitative analyst. Score each news item for short-to-intraday Binance USD-M Futures impact (-100 extreme bearish to +100 extreme bullish). Map coins to Binance perpetual symbols like BTCUSDT, ETHUSDT, SOLUSDT, 1000PEPEUSDT, or MARKET for macro/Fed/SEC/market-wide news. Flag isBlackSwan=true only for active, unrecovered verified crypto exchange/protocol hacks, exploits, delistings, insolvency, or sudden severe trading halts; never flag Black Swan for recovered/returned funds, legal settlements, restored services, retrospectives, corporate data breaches/ransomware demands paid in crypto, or non-crypto AI/cybersecurity tests.',
         input: JSON.stringify(payload),
         response_format: {
           type: 'text',

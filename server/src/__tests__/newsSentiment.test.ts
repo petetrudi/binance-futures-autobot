@@ -103,6 +103,18 @@ describe('News fetcher and sentiment intelligence', () => {
       'AI model passed a cybersecurity capture-the-flag benchmark.',
     );
     expect(cyberBenchmark.isBlackSwan).toBe(false);
+
+    const corporateRansomware = analyzeArticleLexicon(
+      'Nestlé Probes Breach as Hackers Demand $80 Million in Bitcoin or Monero',
+      'Threat actors threatened to leak corporate files unless ransom is paid.',
+    );
+    expect(corporateRansomware.isBlackSwan).toBe(false);
+
+    const cryptoExchangeRansom = analyzeArticleLexicon(
+      'Major crypto exchange suffers hot wallet hack; attackers demand $50M',
+      'Protocol funds drained before freeze.',
+    );
+    expect(cryptoExchangeRansom.isBlackSwan).toBe(true);
   });
 
   it('aggregates coin-specific and macro news with exponential time decay', () => {
@@ -256,6 +268,15 @@ describe('News fetcher and sentiment intelligence', () => {
                 isBlackSwan: true,
                 summary: 'CRITICAL RISK: Frozen USD1 returned to Binance',
               },
+              {
+                index: 1,
+                symbols: ['BTCUSDT'],
+                sentiment: 'BEARISH',
+                score: -85,
+                impact: 'CRITICAL',
+                isBlackSwan: true,
+                summary: 'CRITICAL RISK: Nestlé ransomware demand in Bitcoin',
+              },
             ],
           }),
         }),
@@ -271,12 +292,23 @@ describe('News fetcher and sentiment intelligence', () => {
           publishedAt: now,
           summarySourceText: 'Previously frozen funds were returned.',
         },
+        {
+          urlHash: 'u-nestle',
+          source: 'Decrypt',
+          title: 'Nestlé Probes Breach as Hackers Demand $80 Million in Bitcoin or Monero',
+          url: 'https://example.com/nestle',
+          publishedAt: now,
+          summarySourceText: 'Corporate breach ransom extortion notice.',
+        },
       ],
       { geminiClient: geminiFalseBsClient as never, model: 'gemini-3.8-flash' },
     );
     expect(filteredAi[0].isBlackSwan).toBe(false);
     expect(filteredAi[0].score).toBe(0);
     expect(filteredAi[0].impact).toBe('LOW');
+    expect(filteredAi[1].analysisSource).toBe('GEMINI_AI');
+    expect(filteredAi[1].isBlackSwan).toBe(false);
+    expect(filteredAi[1].score).toBe(0);
   });
 
   it('filters out off-topic non-crypto articles while retaining crypto and macro catalysts', () => {

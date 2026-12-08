@@ -548,29 +548,73 @@ export class BinanceFuturesBroker implements ExecutionBroker {
       }
     }
 
-    let entryRes;
-    try {
-      entryRes = await this.client.placeMarketOrder({
+    const attemptOrder = (qty: number, prefix: string) =>
+      this.client.placeMarketOrder({
         symbol: signal.symbol,
         side: orderSide,
-        quantity: orderQty,
-        clientOrderId: `bot_open_${signal.symbol}_${now}`.slice(0, 32),
+        quantity: qty,
+        clientOrderId: `${prefix}_${signal.symbol}_${now}`.slice(0, 32),
       });
+
+    let entryRes;
+    try {
+      entryRes = await attemptOrder(orderQty, 'bot_open');
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
       if (!msg.includes('-2019')) throw err;
       this.client.invalidateAccountCaches();
-      const reducedQty = formatQuantity(orderQty * 0.78, filter);
-      if (reducedQty <= 0 || !meetsMinNotional(reducedQty, signal.entryPrice, filter)) {
+
+      // Step down twice (0.78, then 0.50) — capping against fresh exchange availableBalance when available
+      let freshCapQty: number | null = null;
+      if (typeof this.client.getAccountInfo === 'function') {
+        try {
+          const freshAccount = await this.client.getAccountInfo();
+          if (freshAccount && freshAccount.availableBalance > 0 && signal.entryPrice > 0) {
+            freshCapQty = formatQuantity(
+              (freshAccount.availableBalance * 0.85 * effectiveLeverage) / signal.entryPrice,
+              filter,
+            );
+          }
+        } catch {
+          // Fall back to percentage step-downs if account refresh fails
+        }
+      }
+
+      const retryCandidates = [0.78, 0.5]
+        .map((factor) => {
+          const scaled = formatQuantity(orderQty * factor, filter);
+          return freshCapQty !== null && freshCapQty > 0 ? Math.min(scaled, freshCapQty) : scaled;
+        })
+        .map((q) => formatQuantity(q, filter))
+        .filter(
+          (q, idx, arr) =>
+            q > 0 &&
+            q < orderQty &&
+            arr.indexOf(q) === idx &&
+            meetsMinNotional(q, signal.entryPrice, filter),
+        );
+
+      if (retryCandidates.length === 0) {
         throw err;
       }
-      orderQty = reducedQty;
-      entryRes = await this.client.placeMarketOrder({
-        symbol: signal.symbol,
-        side: orderSide,
-        quantity: orderQty,
-        clientOrderId: `bot_openr_${signal.symbol}_${now}`.slice(0, 32),
-      });
+
+      let lastRetryErr: unknown = err;
+      for (let i = 0; i < retryCandidates.length; i++) {
+        const retryQty = retryCandidates[i];
+        try {
+          orderQty = retryQty;
+          entryRes = await attemptOrder(retryQty, i === 0 ? 'bot_openr' : 'bot_openr2');
+          lastRetryErr = null;
+          break;
+        } catch (retryErr) {
+          lastRetryErr = retryErr;
+          const retryMsg = retryErr instanceof Error ? retryErr.message : '';
+          if (!retryMsg.includes('-2019')) throw retryErr;
+        }
+      }
+      if (!entryRes) {
+        throw lastRetryErr instanceof Error ? lastRetryErr : err;
+      }
     }
 
     let fillPrice = entryRes.avgPrice;

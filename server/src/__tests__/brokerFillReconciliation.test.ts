@@ -505,4 +505,105 @@ describe('BinanceFuturesBroker fill reconciliation', () => {
 
     db.close();
   });
+
+  it('steps down twice (0.78 then 0.50) and caps by fresh availableBalance when -2019 persists on first retry', async () => {
+    const db = new BotDatabase(':memory:');
+    const mockClient = {
+      setIsolatedMarginAndLeverage: vi.fn().mockResolvedValue(5),
+      getAccountInfo: vi.fn().mockResolvedValue({
+        totalWalletBalance: 500,
+        availableBalance: 25,
+        totalUnrealizedProfit: 0,
+        totalMarginBalance: 500,
+      }),
+      placeMarketOrder: vi
+        .fn()
+        .mockRejectedValueOnce(
+          new Error('Binance API POST /fapi/v1/order failed (400): {"code":-2019,"msg":"Margin is insufficient."}'),
+        )
+        .mockRejectedValueOnce(
+          new Error('Binance API POST /fapi/v1/order failed (400): {"code":-2019,"msg":"Margin is insufficient."}'),
+        )
+        .mockResolvedValueOnce({
+          orderId: 'ord-retry-2',
+          clientOrderId: 'cli-retry-2',
+          symbol: 'HYPEUSDT',
+          status: 'FILLED',
+          avgPrice: 50.0,
+          executedQty: 2.0,
+        }),
+      getUserTrades: vi.fn().mockResolvedValue([
+        {
+          id: 'ut-r2',
+          orderId: 'ord-retry-2',
+          symbol: 'HYPEUSDT',
+          side: 'SELL',
+          price: 50.0,
+          qty: 2.0,
+          realizedPnl: 0,
+          commission: 0.05,
+          time: Date.now(),
+        },
+      ]),
+      placeConditionalCloseOrder: vi.fn().mockResolvedValue('sl-r2'),
+      invalidateAccountCaches: vi.fn(),
+    };
+
+    const broker = new BinanceFuturesBroker('TESTNET', db, mockClient as never);
+    const opened = await broker.openPosition(
+      {
+        id: 'sig-hype-2',
+        symbol: 'HYPEUSDT',
+        action: 'SHORT',
+        regime: 'STRONG_TREND_DOWN',
+        technicalScore: 76,
+        newsScore: 0,
+        compositeScore: 76,
+        confidence: 80,
+        entryPrice: 50.0,
+        stopLoss: 51.0,
+        takeProfit1: 49.0,
+        takeProfit2: 48.2,
+        takeProfit3: 47.0,
+        riskRewardRatio: 3.0,
+        atr: 0.6,
+        executed: false,
+        emergencyCloseRequired: false,
+        reasons: ['Trend'],
+        vetoReasons: [],
+        createdAt: Date.now(),
+      },
+      {
+        approved: true,
+        rejectionReason: null,
+        quantity: 4.0,
+        notionalUsdt: 200,
+        requiredMarginUsdt: 40,
+        leverage: 5,
+        riskUsdt: 4.0,
+        rewardUsdt: 12.0,
+        estimatedLiquidationPrice: 60,
+      },
+      {
+        symbol: 'HYPEUSDT',
+        baseAsset: 'HYPE',
+        quoteAsset: 'USDT',
+        pricePrecision: 3,
+        quantityPrecision: 2,
+        tickSize: 0.001,
+        stepSize: 0.01,
+        minQty: 0.01,
+        maxQty: 3000,
+        minNotional: 5,
+        maxLeverage: 50,
+      },
+      DEFAULT_RISK_CONFIG,
+    );
+
+    expect(mockClient.getAccountInfo).toHaveBeenCalledTimes(1);
+    expect(mockClient.placeMarketOrder).toHaveBeenCalledTimes(3);
+    expect(opened.quantity).toBeCloseTo(2.0, 2);
+
+    db.close();
+  });
 });
