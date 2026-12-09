@@ -270,13 +270,14 @@ describe('BotDatabase (node:sqlite)', () => {
     try {
       migrated = new BotDatabase(dbPath);
       const strat = migrated.getStrategyConfig();
-      expect(strat.tp1RiskReward).toBe(1.0);
-      expect(strat.tp2RiskReward).toBe(1.8);
-      expect(strat.tp3RiskReward).toBe(3.0);
-      expect(strat.tp1ClosePct).toBe(50);
-      expect(strat.tp2ClosePct).toBe(30);
+      expect(strat.tp1RiskReward).toBe(1.2);
+      expect(strat.tp2RiskReward).toBe(2.0);
+      expect(strat.tp3RiskReward).toBe(3.2);
+      expect(strat.tp1ClosePct).toBe(40);
+      expect(strat.tp2ClosePct).toBe(35);
+      expect(strat.stopLossAtrMultiplier).toBe(1.8);
       expect(strat.scannerTopN).toBe(20);
-      expect(strat.minConfidence).toBe(65);
+      expect(strat.minConfidence).toBe(70);
       expect(strat.minVolume24hUsdt).toBe(15_000_000);
 
       // Subsequent custom user change (e.g. 15 pairs and 60% confidence) should persist across restarts
@@ -286,8 +287,9 @@ describe('BotDatabase (node:sqlite)', () => {
       expect(migrated.getStrategyConfig().scannerTopN).toBe(15);
       expect(migrated.getStrategyConfig().minConfidence).toBe(60);
 
-      // Balanced Lead Trader portfolio guard unlocks/caps extreme 10/10/10% while keeping user leverage
+      // Balanced Lead Trader portfolio guard unlocks/caps risk while keeping user leverage
       expect(migrated.getRiskConfig().defaultLeverage).toBe(5);
+      expect(migrated.getRiskConfig().riskPerTradePct).toBe(0.75);
       expect(migrated.getRiskConfig().maxConcurrentPositions).toBe(5);
       expect(migrated.getRiskConfig().maxSameDirectionPositions).toBe(3);
       expect(migrated.getRiskConfig().maxDailyLossPct).toBe(5);
@@ -403,5 +405,69 @@ describe('BotDatabase (node:sqlite)', () => {
       db2?.close();
       fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
     }
+  });
+
+  it('tracks losing SL/reconciled closes separately from profitable or time-exit closes', () => {
+    const db = new BotDatabase(':memory:');
+    const now = Date.now();
+    const basePos = {
+      mode: 'TESTNET' as const,
+      side: 'LONG' as const,
+      status: 'CLOSED' as const,
+      entryPrice: 3,
+      markPrice: 2.95,
+      quantity: 50,
+      remainingQuantity: 0,
+      leverage: 5,
+      isolatedMargin: 0,
+      stopLoss: 2.95,
+      takeProfit1: 3.06,
+      takeProfit2: 3.1,
+      takeProfit3: 3.16,
+      tp1Hit: false,
+      tp2Hit: false,
+      trailingActive: false,
+      peakPrice: 3,
+      entryAtr: 0.03,
+      liquidationPrice: 2.4,
+      unrealizedPnl: 0,
+      feesPaid: 0.15,
+      confidence: 75,
+      entryReasons: ['Trend'],
+      slOrderId: null,
+      tpOrderId: null,
+      openedAt: now - 3_600_000,
+    };
+
+    db.upsertPosition({
+      ...basePos,
+      id: 'loss-sl-1',
+      symbol: 'NEARUSDT',
+      realizedPnl: -5.12,
+      closeReason: 'Hard Stop Loss triggered at 2.952',
+      closedAt: now - 120_000,
+    });
+    db.upsertPosition({
+      ...basePos,
+      id: 'win-sl-be',
+      symbol: 'ENAUSDT',
+      realizedPnl: 2.43,
+      closeReason: 'Hard Stop Loss triggered at 0.0944',
+      closedAt: now - 90_000,
+    });
+    db.upsertPosition({
+      ...basePos,
+      id: 'small-time-exit',
+      symbol: 'SOLUSDT',
+      realizedPnl: -0.67,
+      closeReason: 'Intraday max hold window (12h) elapsed',
+      closedAt: now - 60_000,
+    });
+
+    const lossMap = db.getRecentLossSymbolTimes('TESTNET');
+    expect(lossMap.get('NEARUSDT')).toBe(now - 120_000);
+    expect(lossMap.has('ENAUSDT')).toBe(false);
+    expect(lossMap.has('SOLUSDT')).toBe(false);
+    db.close();
   });
 });

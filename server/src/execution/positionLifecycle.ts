@@ -169,11 +169,11 @@ export function evaluatePositionTick(
     };
   }
 
-  // 4. Partial Take Profit 1 (default 50% initial + Break-Even SL with 0.12% fee buffer)
+  // 4. Partial Take Profit 1 (default 40% initial + Break-Even SL with 0.15% fee buffer)
   if (!position.tp1Hit) {
     const tp1Hit = isLong ? markPrice >= position.takeProfit1 : markPrice <= position.takeProfit1;
     if (tp1Hit) {
-      const beBuffer = 0.0012;
+      const beBuffer = 0.0015;
       const rawBeSl = isLong
         ? position.entryPrice * (1 + beBuffer)
         : position.entryPrice * (1 - beBuffer);
@@ -194,7 +194,8 @@ export function evaluatePositionTick(
     }
   }
 
-  // 4b. Early Break-Even Lock: protect entry + fees/slippage once price travels >= 0.75R before TP1
+  // 4b. Pre-TP1 Risk Reduction: once price moves >= +0.85R, tighten SL to -0.45R
+  // instead of moving straight to entry (avoids choking normal 15m retests while cutting reversal losses by 55%)
   if (!position.tp1Hit && !position.trailingActive) {
     const initialRisk =
       Math.abs(position.takeProfit1 - position.entryPrice) /
@@ -202,27 +203,23 @@ export function evaluatePositionTick(
     const favorableMove = isLong
       ? peakPrice - position.entryPrice
       : position.entryPrice - peakPrice;
-    if (initialRisk > 0 && favorableMove >= initialRisk * 0.75) {
-      const beBuffer = 0.0022;
-      const candidateBeSl = isLong
-        ? position.entryPrice * (1 + beBuffer)
-        : position.entryPrice * (1 - beBuffer);
-      // Account for coarse symbol tickSize rounding (e.g. WLFIUSDT) so SL rounded to entry doesn't re-trigger every 2s
+    if (initialRisk > 0 && favorableMove >= initialRisk * 0.85) {
+      const candidateStepSl = isLong
+        ? position.entryPrice - initialRisk * 0.45
+        : position.entryPrice + initialRisk * 0.45;
       const tickTolerance = tickSize > 0 ? tickSize * 0.6 : 0;
-      const alreadyAtOrBeyondBe = isLong
-        ? position.stopLoss >= position.entryPrice - tickTolerance &&
-          position.stopLoss >= candidateBeSl - tickTolerance
-        : position.stopLoss <= position.entryPrice + tickTolerance &&
-          position.stopLoss <= candidateBeSl + tickTolerance;
-      const needsBeLock = !alreadyAtOrBeyondBe &&
-        (isLong ? position.stopLoss < position.entryPrice : position.stopLoss > position.entryPrice);
-      if (needsBeLock) {
+      const meaningfulTightening = isLong
+        ? candidateStepSl > position.stopLoss + tickTolerance &&
+          candidateStepSl > position.stopLoss * 1.0005
+        : candidateStepSl < position.stopLoss - tickTolerance &&
+          candidateStepSl < position.stopLoss * 0.9995;
+      if (meaningfulTightening) {
         return {
           type: 'UPDATE_TRAILING_SL',
-          newStopLoss: candidateBeSl,
+          newStopLoss: candidateStepSl,
           updatedPeakPrice: peakPrice,
           activateTrailing: false,
-          reason: `Early break-even lock at +0.75R (${candidateBeSl.toFixed(4)})`,
+          reason: `Risk reduction at +0.85R: SL tightened to -0.45R (${candidateStepSl.toFixed(4)})`,
         };
       }
     }

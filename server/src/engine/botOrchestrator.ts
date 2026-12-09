@@ -491,6 +491,7 @@ export class BotOrchestrator extends EventEmitter {
               signal.action,
               openPositions,
               openedThisCycleBySide[signal.action],
+              nowExec,
             );
             if (marginCooldownUntilTs > nowExec) {
               const minsLeft = Math.ceil((marginCooldownUntilTs - nowExec) / 60_000);
@@ -519,17 +520,20 @@ export class BotOrchestrator extends EventEmitter {
               );
               const filter = this.getFilter(candidate.symbol, candidate.lastPrice);
               const recentClosed = this.db.getRecentClosedSymbolTimes(this.mode);
+              const recentLosses = this.db.getRecentLossSymbolTimes(this.mode);
               const riskEval = evaluateRisk({
                 signal,
                 account,
                 openPositions,
                 symbolFilter: filter,
                 recentClosedSymbolTimes: recentClosed,
+                recentLossSymbolTimes: recentLosses,
                 riskConfig: this.riskConfig,
                 botState: {
                   killSwitchActive: this.killSwitchActive,
                   running: this.running,
                 },
+                nowMs: nowExec,
               });
 
               if (riskEval.approved) {

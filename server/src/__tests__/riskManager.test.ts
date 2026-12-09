@@ -194,7 +194,7 @@ describe('Risk management engine', () => {
     expect(unlockedRes.approved).toBe(true);
   });
 
-  it('enforces per-symbol stop-loss cooldown window', () => {
+  it('enforces per-symbol regular and 4h losing-SL cooldown windows', () => {
     const now = Date.now();
     const res = evaluateRisk({
       signal: makeSignal({ symbol: 'SOLUSDT' }),
@@ -209,28 +209,55 @@ describe('Risk management engine', () => {
 
     expect(res.approved).toBe(false);
     expect(res.rejectionReason?.toLowerCase()).toContain('cooldown');
+
+    // After 150m (> 90m normal cooldown), a symbol that closed via losing SL must still stay cooled down until 240m
+    const lossCooldownRes = evaluateRisk({
+      signal: makeSignal({ symbol: 'NEARUSDT' }),
+      account: makeAccount(),
+      openPositions: [],
+      symbolFilter: SOL_FILTER,
+      recentClosedSymbolTimes: new Map([['NEARUSDT', now - 150 * 60_000]]),
+      recentLossSymbolTimes: new Map([['NEARUSDT', now - 150 * 60_000]]),
+      riskConfig: DEFAULT_RISK_CONFIG,
+      botState: { killSwitchActive: false, running: true },
+      nowMs: now,
+    });
+    expect(lossCooldownRes.approved).toBe(false);
+    expect(lossCooldownRes.rejectionReason?.toLowerCase()).toContain('loss cooldown');
   });
 
-  it('enforces per-cycle same-direction pacing and blocks stacking while same-side trade is underwater', async () => {
+  it('enforces per-cycle, 20m same-side gap pacing, and blocks stacking while same-side trade is underwater', async () => {
     const { evaluateCorrelationPacing } = await import('../risk/riskManager.js');
+    const now = Date.now();
 
     // Already opened 1 LONG this scan cycle -> block second LONG burst in same cycle
-    expect(evaluateCorrelationPacing('LONG', [], 1)).toMatch(/cycle/i);
+    expect(evaluateCorrelationPacing('LONG', [], 1, now)).toMatch(/cycle/i);
 
-    // Existing open LONG is currently red > 1.5% ROE -> block stacking more LONGs
+    // Existing LONG opened only 5 minutes ago (< 20m) -> block stacking correlated entries across adjacent cycles
+    const freshLong = {
+      ...makeOpenPosition('NEARUSDT', 'LONG'),
+      openedAt: now - 5 * 60_000,
+      isolatedMargin: 50,
+      unrealizedPnl: 0.2,
+    };
+    expect(evaluateCorrelationPacing('LONG', [freshLong], 0, now)).toMatch(/20m/i);
+
+    // Existing open LONG (>= 20m old) is currently red > 1.5% ROE -> block stacking more LONGs
     const redLong = {
       ...makeOpenPosition('ETHUSDT', 'LONG'),
+      openedAt: now - 30 * 60_000,
       isolatedMargin: 50,
       unrealizedPnl: -1.1, // -2.2% ROE
     };
-    expect(evaluateCorrelationPacing('LONG', [redLong], 0)).toMatch(/under pressure|losing|drawdown/i);
+    expect(evaluateCorrelationPacing('LONG', [redLong], 0, now)).toMatch(/under pressure|losing|drawdown/i);
 
-    // Existing LONG is healthy / green -> allow next cycle's LONG
+    // Existing LONG >= 20m old & healthy/green -> allow next cycle's LONG
     const greenLong = {
       ...makeOpenPosition('ETHUSDT', 'LONG'),
+      openedAt: now - 30 * 60_000,
       isolatedMargin: 50,
       unrealizedPnl: 1.4,
     };
-    expect(evaluateCorrelationPacing('LONG', [greenLong], 0)).toBeNull();
+    expect(evaluateCorrelationPacing('LONG', [greenLong], 0, now)).toBeNull();
   });
 });

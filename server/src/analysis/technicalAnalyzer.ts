@@ -88,7 +88,7 @@ function buildTradePlan(
 ): TradePlan {
   const safeAtr = Math.max(atrVal, price * 0.007);
   const baseDistance = safeAtr * config.stopLossAtrMultiplier;
-  const minDistance = price * 0.011;
+  const minDistance = price * 0.013;
   const maxDistance = price * 0.055;
 
   let stopLoss: number;
@@ -448,6 +448,8 @@ export function analyzeMultiTimeframe(
 
   const isParabolicPumpFade =
     regime !== 'HIGH_VOLATILITY_CHOP' &&
+    trend4h !== 'BULLISH' &&
+    trend1h !== 'BULLISH' &&
     rsi14 >= 70 &&
     price >= bb.middle &&
     (price - ema9 > safeAtr * 1.6 || (lastCandle !== undefined && lastCandle.high - ema9 > safeAtr * 2.5)) &&

@@ -16,15 +16,15 @@ describe('Multi-timeframe technical analyzer', () => {
     expect(analysis.regime).toBe('STRONG_TREND_UP');
     expect(analysis.technicalScore).toBeGreaterThan(40);
     expect(analysis.suggestedLongPlan.stopLoss).toBeLessThan(analysis.suggestedLongPlan.entryPrice);
-    expect(analysis.suggestedLongPlan.stopDistancePct).toBeGreaterThanOrEqual(0.011);
+    expect(analysis.suggestedLongPlan.stopDistancePct).toBeGreaterThanOrEqual(0.013);
     expect(analysis.suggestedLongPlan.takeProfit1).toBeGreaterThan(analysis.suggestedLongPlan.entryPrice);
     expect(analysis.suggestedLongPlan.takeProfit2).toBeGreaterThan(analysis.suggestedLongPlan.takeProfit1);
     expect(analysis.suggestedLongPlan.takeProfit3).toBeGreaterThan(analysis.suggestedLongPlan.takeProfit2);
     const longRisk = analysis.suggestedLongPlan.entryPrice - analysis.suggestedLongPlan.stopLoss;
-    expect(analysis.suggestedLongPlan.takeProfit1 - analysis.suggestedLongPlan.entryPrice).toBeCloseTo(longRisk * 1.0, 4);
-    expect(analysis.suggestedLongPlan.takeProfit2 - analysis.suggestedLongPlan.entryPrice).toBeCloseTo(longRisk * 1.8, 4);
-    expect(analysis.suggestedLongPlan.takeProfit3 - analysis.suggestedLongPlan.entryPrice).toBeCloseTo(longRisk * 3.0, 4);
-    expect(analysis.suggestedLongPlan.riskRewardRatio).toBeCloseTo(3.0, 2);
+    expect(analysis.suggestedLongPlan.takeProfit1 - analysis.suggestedLongPlan.entryPrice).toBeCloseTo(longRisk * 1.2, 4);
+    expect(analysis.suggestedLongPlan.takeProfit2 - analysis.suggestedLongPlan.entryPrice).toBeCloseTo(longRisk * 2.0, 4);
+    expect(analysis.suggestedLongPlan.takeProfit3 - analysis.suggestedLongPlan.entryPrice).toBeCloseTo(longRisk * 3.2, 4);
+    expect(analysis.suggestedLongPlan.riskRewardRatio).toBeCloseTo(3.2, 2);
     expect(analysis.reasons.length).toBeGreaterThan(0);
   });
 
@@ -115,10 +115,12 @@ describe('Multi-timeframe technical analyzer', () => {
     expect(analysis.technicalScore).toBeGreaterThan(25);
   });
 
-  it('detects parabolic spike exhaustion fade setups when extreme pump prints bearish rejection', () => {
+  it('detects parabolic spike exhaustion fade only outside aligned bullish HTF/EMA trends', () => {
     const c15m = makeTrendCandles(220, 100, 0.35, 0.003, 15 * 60_000);
-    const c1h = makeTrendCandles(220, 100, 0.6, 0.003, 60 * 60_000);
-    const c4h = makeTrendCandles(220, 100, 1.1, 0.003, 4 * 60 * 60_000);
+    const bull1h = makeTrendCandles(220, 100, 0.6, 0.003, 60 * 60_000);
+    const bull4h = makeTrendCandles(220, 100, 1.1, 0.003, 4 * 60 * 60_000);
+    const flat1h = makeChopCandles(220, c15m.at(-1)!.close, 0.003, 60 * 60_000);
+    const flat4h = makeChopCandles(220, c15m.at(-1)!.close, 0.003, 4 * 60 * 60_000);
 
     const p1 = c15m.at(-1)!;
     const pumpCandle = {
@@ -142,11 +144,44 @@ describe('Multi-timeframe technical analyzer', () => {
       quoteVolume: pumpCandle.close * 0.997 * 3_600,
     };
 
+    // In an aligned 4H+1H bullish uptrend, fade SHORT must NOT override to -68
+    const alignedBullFadeCheck = analyzeMultiTimeframe(
+      '1000PEPEUSDT',
+      [...c15m, pumpCandle, rejectionPin],
+      bull1h,
+      bull4h,
+      0.0002,
+    );
+    expect(alignedBullFadeCheck.technicalScore).toBeGreaterThan(-20);
+
+    // When HTF is neutral/ranging (non-bullish 4H/1H), parabolic blow-off spike exhaustion fade is valid
+    const chop15m = makeChopCandles(160, 100, 0.002, 15 * 60_000);
+    const base = chop15m.at(-1)!;
+    const pumpFromRange = {
+      openTime: base.closeTime + 1,
+      open: base.close,
+      high: base.close * 1.032,
+      low: base.close,
+      close: base.close * 1.03,
+      volume: 4_000,
+      closeTime: base.closeTime + 15 * 60_000,
+      quoteVolume: base.close * 1.03 * 4_000,
+    };
+    const rangeRejectionPin = {
+      openTime: pumpFromRange.closeTime + 1,
+      open: pumpFromRange.close,
+      high: pumpFromRange.close * 1.028,
+      low: pumpFromRange.close * 0.996,
+      close: pumpFromRange.close * 0.997,
+      volume: 3_600,
+      closeTime: pumpFromRange.closeTime + 15 * 60_000,
+      quoteVolume: pumpFromRange.close * 0.997 * 3_600,
+    };
     const fadeAnalysis = analyzeMultiTimeframe(
       'IRYSUSDT',
-      [...c15m, pumpCandle, rejectionPin],
-      c1h,
-      c4h,
+      [...chop15m, pumpFromRange, rangeRejectionPin],
+      flat1h,
+      flat4h,
       0.0002,
     );
     expect(fadeAnalysis.reasons.some((r) => r.toLowerCase().includes('exhaustion'))).toBe(true);

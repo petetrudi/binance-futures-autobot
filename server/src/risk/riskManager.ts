@@ -15,6 +15,7 @@ export interface RiskEvaluationInput {
   openPositions: Position[];
   symbolFilter: SymbolFilter;
   recentClosedSymbolTimes: Map<string, number>;
+  recentLossSymbolTimes?: Map<string, number>;
   riskConfig?: RiskConfig;
   botState: { killSwitchActive: boolean; running: boolean };
   nowMs?: number;
@@ -51,16 +52,25 @@ export function estimateIsolatedLiquidationPrice(
 }
 
 /**
- * Prevents stacking multiple correlated same-direction bets in a single scan cycle
- * or while an existing same-side position is already suffering >1.5% ROE drawdown.
+ * Prevents stacking multiple correlated same-direction bets in a single scan cycle,
+ * within 20 minutes of opening a prior same-direction position, or while any existing
+ * same-side position is suffering >1.5% ROE drawdown.
  */
 export function evaluateCorrelationPacing(
   side: 'LONG' | 'SHORT',
   openPositions: Position[],
   openedThisCycleCount: number,
+  nowMs = Date.now(),
 ): string | null {
   if (openedThisCycleCount >= 1) {
     return 'Cycle pacing: max 1 new same-direction entry per scan';
+  }
+  const minSameSideGapMs = 20 * 60_000;
+  const tooSoonSameSide = openPositions.some(
+    (p) => p.side === side && nowMs - p.openedAt < minSameSideGapMs,
+  );
+  if (tooSoonSameSide) {
+    return `Correlation pacing: waiting 20m cooldown after recent ${side} entry`;
   }
   const hasUnderPressure = openPositions.some(
     (p) =>
@@ -83,6 +93,7 @@ export function evaluateRisk({
   openPositions,
   symbolFilter,
   recentClosedSymbolTimes,
+  recentLossSymbolTimes,
   riskConfig = DEFAULT_RISK_CONFIG,
   botState,
   nowMs = Date.now(),
@@ -121,6 +132,19 @@ export function evaluateRisk({
       `Max same-direction exposure reached (${sameDirCount}/${riskConfig.maxSameDirectionPositions} ${signal.action})`,
       leverage,
     );
+  }
+
+  const lastLossClosed = recentLossSymbolTimes?.get(signal.symbol);
+  if (lastLossClosed !== undefined) {
+    const lossCooldownMs = Math.max(riskConfig.symbolCooldownMinutes * 2.5, 240) * 60_000;
+    const remainingLossMs = lossCooldownMs - (nowMs - lastLossClosed);
+    if (remainingLossMs > 0) {
+      const mins = Math.ceil(remainingLossMs / 60_000);
+      return reject(
+        `${signal.symbol} in loss cooldown for ${mins}m after previous losing SL exit`,
+        leverage,
+      );
+    }
   }
 
   const lastClosed = recentClosedSymbolTimes.get(signal.symbol);

@@ -163,7 +163,7 @@ describe('Decision fusion engine', () => {
         trend4h: 'NEUTRAL',
         trend1h: 'BEARISH',
         trend15m: 'BEARISH',
-        technicalScore: -66,
+        technicalScore: -70,
       }),
       newsContext: makeNews({
         newsScore: -5,
@@ -177,9 +177,54 @@ describe('Decision fusion engine', () => {
       strategyConfig: { ...DEFAULT_STRATEGY_CONFIG, minConfidence: 65 },
     });
 
-    expect(signal.compositeScore).toBe(-66);
-    expect(signal.confidence).toBeGreaterThanOrEqual(65);
+    expect(signal.compositeScore).toBe(-70);
+    expect(signal.confidence).toBeGreaterThanOrEqual(70);
     expect(signal.action).toBe('SHORT');
+  });
+
+  it('enforces ADX minimum, RANGING >=72% confidence, and 4H-neutral volume guards', () => {
+    const base = makeTechnical();
+
+    // High technicalScore in non-squeeze ADX < 18 chop must STILL be vetoed
+    const lowAdxBlocked = evaluateSignal({
+      technical: makeTechnical({
+        regime: 'STRONG_TREND_UP',
+        technicalScore: 76,
+        indicators15m: { ...base.indicators15m, adx14: 15.5 },
+      }),
+      newsContext: makeNews({ newsScore: 0, dominantSentiment: 'NEUTRAL' }),
+      btcChange1hPct: 0.2,
+      strategyConfig: DEFAULT_STRATEGY_CONFIG,
+    });
+    expect(lowAdxBlocked.action).toBe('HOLD');
+    expect(lowAdxBlocked.vetoReasons.some((r) => r.includes('ADX'))).toBe(true);
+
+    // RANGING regime non-squeeze requires >= 72% confidence (68% technical fails)
+    const weakRangeBlocked = evaluateSignal({
+      technical: makeTechnical({
+        regime: 'RANGING',
+        technicalScore: 67, // 67 * 1.05 = 70% (< 72%)
+      }),
+      newsContext: makeNews({ newsScore: 0, dominantSentiment: 'NEUTRAL' }),
+      btcChange1hPct: 0.2,
+      strategyConfig: DEFAULT_STRATEGY_CONFIG,
+    });
+    expect(weakRangeBlocked.action).toBe('HOLD');
+    expect(weakRangeBlocked.vetoReasons.some((r) => r.includes('threshold 72%'))).toBe(true);
+
+    // 4H NEUTRAL requires volumeRatio >= 1.05x
+    const thinNeutral4hBlocked = evaluateSignal({
+      technical: makeTechnical({
+        trend4h: 'NEUTRAL',
+        technicalScore: 76,
+        indicators15m: { ...base.indicators15m, volumeRatio: 0.92 },
+      }),
+      newsContext: makeNews({ newsScore: 0, dominantSentiment: 'NEUTRAL' }),
+      btcChange1hPct: 0.2,
+      strategyConfig: DEFAULT_STRATEGY_CONFIG,
+    });
+    expect(thinNeutral4hBlocked.action).toBe('HOLD');
+    expect(thinNeutral4hBlocked.vetoReasons.some((r) => r.includes('4H trend NEUTRAL'))).toBe(true);
   });
 
   it('blocks LONG into immediate overhead Resistance and SHORT into immediate Support unless breaking out on high volume', () => {

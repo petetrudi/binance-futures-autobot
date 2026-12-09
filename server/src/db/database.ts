@@ -456,6 +456,51 @@ export class BotDatabase {
       this.setSetting('migrated_fix_hype_anomaly_v1', true);
     }
 
+    const migratedLossProtectionV4 = this.getSetting<boolean>('migrated_loss_protection_v4', false);
+    if (!migratedLossProtectionV4) {
+      const latestRisk = this.getSetting<Partial<RiskConfig>>('risk_config', {});
+      this.saveRiskConfig({
+        ...DEFAULT_RISK_CONFIG,
+        ...latestRisk,
+        riskPerTradePct:
+          latestRisk.riskPerTradePct !== undefined && latestRisk.riskPerTradePct < 0.75
+            ? latestRisk.riskPerTradePct
+            : DEFAULT_RISK_CONFIG.riskPerTradePct,
+      });
+
+      const latestStrat = this.getSetting<Partial<StrategyConfig>>('strategy_config', {});
+      this.saveStrategyConfig({
+        ...DEFAULT_STRATEGY_CONFIG,
+        ...latestStrat,
+        minConfidence: Math.max(latestStrat.minConfidence ?? 0, DEFAULT_STRATEGY_CONFIG.minConfidence),
+        stopLossAtrMultiplier: Math.max(
+          latestStrat.stopLossAtrMultiplier ?? 0,
+          DEFAULT_STRATEGY_CONFIG.stopLossAtrMultiplier,
+        ),
+        tp1RiskReward:
+          latestStrat.tp1RiskReward === undefined || latestStrat.tp1RiskReward <= 1.0
+            ? DEFAULT_STRATEGY_CONFIG.tp1RiskReward
+            : latestStrat.tp1RiskReward,
+        tp2RiskReward:
+          latestStrat.tp2RiskReward === undefined || latestStrat.tp2RiskReward <= 1.8
+            ? DEFAULT_STRATEGY_CONFIG.tp2RiskReward
+            : latestStrat.tp2RiskReward,
+        tp3RiskReward:
+          latestStrat.tp3RiskReward === undefined || latestStrat.tp3RiskReward <= 3.0
+            ? DEFAULT_STRATEGY_CONFIG.tp3RiskReward
+            : latestStrat.tp3RiskReward,
+        tp1ClosePct:
+          latestStrat.tp1ClosePct === undefined || latestStrat.tp1ClosePct >= 50
+            ? DEFAULT_STRATEGY_CONFIG.tp1ClosePct
+            : latestStrat.tp1ClosePct,
+        tp2ClosePct:
+          latestStrat.tp2ClosePct === undefined || latestStrat.tp2ClosePct <= 30
+            ? DEFAULT_STRATEGY_CONFIG.tp2ClosePct
+            : latestStrat.tp2ClosePct,
+      });
+      this.setSetting('migrated_loss_protection_v4', true);
+    }
+
     const existingPaper = this.db
       .prepare('SELECT id, balance FROM paper_account WHERE id = 1')
       .get() as { id: number; balance: number } | undefined;
@@ -761,6 +806,33 @@ export class BotDatabase {
     const map = new Map<string, number>();
     for (const r of rows) {
       map.set(r.symbol, Number(r.last_closed));
+    }
+    return map;
+  }
+
+  /**
+   * Returns timestamp of the latest losing stop-out / reconciled loss per symbol
+   * so consecutive SL bleed on the same choppy coin is gated for 4+ hours.
+   */
+  getRecentLossSymbolTimes(mode: TradingMode): Map<string, number> {
+    const rows = this.db
+      .prepare(
+        `SELECT symbol, MAX(closed_at) as last_loss
+         FROM positions
+         WHERE mode = ?
+           AND status = 'CLOSED'
+           AND closed_at IS NOT NULL
+           AND realized_pnl < 0
+           AND (
+             close_reason LIKE '%Stop Loss%'
+             OR close_reason LIKE 'Reconciled closed%'
+           )
+         GROUP BY symbol`,
+      )
+      .all(mode) as Array<{ symbol: string; last_loss: number }>;
+    const map = new Map<string, number>();
+    for (const r of rows) {
+      map.set(r.symbol, Number(r.last_loss));
     }
     return map;
   }

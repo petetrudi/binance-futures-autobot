@@ -76,7 +76,15 @@ export function evaluateSignal({
     vetoReasons.push('High volatility chop regime detected');
   }
 
-  if (technical.indicators15m.adx14 < strategyConfig.minAdx && Math.abs(technical.technicalScore) < 65) {
+  const isSqueezeBreakout = technical.reasons.some((r) => r.includes('Bollinger Squeeze'));
+  const hasMeanReversionSetup = technical.reasons.some(
+    (r) => r.includes('mean-reversion') || r.includes('exhaustion'),
+  );
+  const chop14 = technical.indicators15m.choppiness14 ?? 50;
+  const adxExempt =
+    isSqueezeBreakout ||
+    (technical.regime === 'RANGING' && hasMeanReversionSetup && chop14 <= 58);
+  if (technical.indicators15m.adx14 < strategyConfig.minAdx && !adxExempt) {
     vetoReasons.push(
       `ADX ${technical.indicators15m.adx14.toFixed(1)} below minimum ${strategyConfig.minAdx}`,
     );
@@ -198,7 +206,6 @@ export function evaluateSignal({
 
   // Anti-chasing guard: avoid entering far from EMA 9 after a vertical spike unless high-volume or squeeze breakout
   const ema9DistAtr = technical.indicators15m.ema9DistanceAtr;
-  const isSqueezeBreakout = technical.reasons.some((r) => r.includes('Bollinger Squeeze'));
   if (typeof ema9DistAtr === 'number' && technical.indicators15m.volumeRatio < 2.0 && !isSqueezeBreakout) {
     if (rawSide === 'LONG' && ema9DistAtr > 1.9) {
       vetoReasons.push(
@@ -212,9 +219,27 @@ export function evaluateSignal({
     }
   }
 
-  if (confidence < strategyConfig.minConfidence) {
+  if (
+    rawSide !== null &&
+    technical.trend4h === 'NEUTRAL' &&
+    !isSqueezeBreakout &&
+    volRatio < 1.05
+  ) {
     vetoReasons.push(
-      `Confidence ${confidence}% below threshold ${strategyConfig.minConfidence}%`,
+      `4H trend NEUTRAL requires volume >= 1.05x (currently ${volRatio.toFixed(2)}x) to confirm 15m/1H impulse`,
+    );
+  }
+
+  const effectiveMinConfidence =
+    technical.regime === 'RANGING' && !isSqueezeBreakout
+      ? Math.max(strategyConfig.minConfidence, 72)
+      : technical.trend4h === 'NEUTRAL'
+        ? Math.max(strategyConfig.minConfidence, 70)
+        : strategyConfig.minConfidence;
+
+  if (confidence < effectiveMinConfidence) {
+    vetoReasons.push(
+      `Confidence ${confidence}% below threshold ${effectiveMinConfidence}%`,
     );
   }
 
