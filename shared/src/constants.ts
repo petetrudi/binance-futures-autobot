@@ -1,4 +1,4 @@
-import type { RiskConfig, StrategyConfig } from './types.js';
+import type { PolymarketConfig, RiskConfig, StrategyConfig } from './types.js';
 
 export const DEFAULT_RISK_CONFIG: RiskConfig = {
   defaultLeverage: 10,
@@ -43,3 +43,16 @@ export const STABLECOIN_SYMBOLS = new Set([
   'DAIUSDT',
   'EURUSDT',
 ]);
+
+export const DEFAULT_POLYMARKET_CONFIG: PolymarketConfig = {
+  autoTradeEnabled: true,
+  maxConcurrentPositions: 5,
+  maxAllocationPerTradePct: 6,
+  minEdgePct: 6,
+  minLiquidityUsdt: 10_000,
+  minVolume24hUsdt: 5_000,
+  maxSpreadPct: 4,
+  takeProfitPct: 18,
+  stopLossPct: 22,
+  scanIntervalSeconds: 90,
+};

@@ -2,12 +2,14 @@ import { Router, type Request, type Response } from 'express';
 import type {
   AuthStatusResponse,
   BacktestRequest,
+  PolymarketConfig,
   SettingsUpdatePayload,
   Timeframe,
 } from '@bot/shared';
 import { extractBearerToken, type PinAuthService } from '../auth/pinAuth.js';
 import type { BotDatabase } from '../db/database.js';
 import type { BotOrchestrator } from '../engine/botOrchestrator.js';
+import type { PolymarketOrchestrator } from '../polymarket/polymarketOrchestrator.js';
 
 function getClientIp(req: Request): string {
   const fwd = req.headers['x-forwarded-for'];
@@ -23,6 +25,7 @@ export function createApiRouter(
   orchestrator: BotOrchestrator,
   db: BotDatabase,
   pinAuth?: PinAuthService,
+  polymarket?: PolymarketOrchestrator,
 ): Router {
   const router = Router();
 
@@ -275,6 +278,66 @@ export function createApiRouter(
       });
     }
   });
+
+  if (polymarket) {
+    router.get('/polymarket/snapshot', (_req: Request, res: Response) => {
+      res.json(polymarket.getSnapshot());
+    });
+
+    router.post('/polymarket/start', (_req: Request, res: Response) => {
+      res.json(polymarket.start());
+    });
+
+    router.post('/polymarket/pause', (_req: Request, res: Response) => {
+      res.json(polymarket.pause());
+    });
+
+    router.post('/polymarket/scan', async (_req: Request, res: Response) => {
+      try {
+        const snapshot = await polymarket.runScanCycle();
+        res.json(snapshot);
+      } catch (err) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Polymarket scan failed',
+        });
+      }
+    });
+
+    router.post('/polymarket/positions/:id/close', (req: Request, res: Response) => {
+      try {
+        const snapshot = polymarket.manualClosePosition(String(req.params.id));
+        res.json(snapshot);
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Failed to close Polymarket position',
+        });
+      }
+    });
+
+    router.post('/polymarket/paper/reset', (req: Request, res: Response) => {
+      try {
+        const balance = Number(req.body?.balance ?? 500);
+        const snapshot = polymarket.resetPaperAccount(balance);
+        res.json(snapshot);
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Failed to reset Polymarket PAPER account',
+        });
+      }
+    });
+
+    router.put('/polymarket/config', (req: Request, res: Response) => {
+      try {
+        const payload = (req.body ?? {}) as Partial<PolymarketConfig>;
+        const snapshot = polymarket.updateConfig(payload);
+        res.json(snapshot);
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Failed to update Polymarket config',
+        });
+      }
+    });
+  }
 
   return router;
 }

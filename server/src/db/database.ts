@@ -2,10 +2,19 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
+  DEFAULT_POLYMARKET_CONFIG,
   DEFAULT_RISK_CONFIG,
   DEFAULT_STRATEGY_CONFIG,
   type LogLevel,
   type NewsItem,
+  type PolymarketConfig,
+  type PolymarketLog,
+  type PolymarketMarket,
+  type PolymarketOutcomeSide,
+  type PolymarketPosition,
+  type PolymarketStrategyType,
+  type PolymarketTrade,
+  type PolymarketTradeAction,
   type Position,
   type RiskConfig,
   type StrategyConfig,
@@ -186,6 +195,88 @@ export class BotDatabase {
         meta_json TEXT,
         created_at INTEGER NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS pm_account (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        balance REAL NOT NULL,
+        initial_balance REAL NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS pm_positions (
+        id TEXT PRIMARY KEY,
+        market_id TEXT NOT NULL,
+        slug TEXT NOT NULL,
+        question TEXT NOT NULL,
+        outcome TEXT NOT NULL,
+        token_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        strategy_type TEXT NOT NULL,
+        entry_price REAL NOT NULL,
+        mark_price REAL NOT NULL,
+        shares REAL NOT NULL,
+        cost_usdt REAL NOT NULL,
+        current_value_usdt REAL NOT NULL,
+        unrealized_pnl REAL NOT NULL DEFAULT 0,
+        realized_pnl REAL NOT NULL DEFAULT 0,
+        fees_paid REAL NOT NULL DEFAULT 0,
+        take_profit_price REAL NOT NULL,
+        stop_loss_price REAL NOT NULL,
+        edge_at_entry_pct REAL NOT NULL,
+        confidence REAL NOT NULL,
+        reasons_json TEXT NOT NULL,
+        close_reason TEXT,
+        end_date TEXT,
+        opened_at INTEGER NOT NULL,
+        closed_at INTEGER
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_pm_positions_status ON pm_positions (status, opened_at DESC);
+
+      CREATE TABLE IF NOT EXISTS pm_trades (
+        id TEXT PRIMARY KEY,
+        position_id TEXT NOT NULL,
+        market_id TEXT NOT NULL,
+        question TEXT NOT NULL,
+        outcome TEXT NOT NULL,
+        action TEXT NOT NULL,
+        price REAL NOT NULL,
+        shares REAL NOT NULL,
+        notional_usdt REAL NOT NULL,
+        fee_usdt REAL NOT NULL,
+        realized_pnl REAL NOT NULL,
+        reason TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_pm_trades_time ON pm_trades (created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS pm_signals (
+        id TEXT PRIMARY KEY,
+        market_id TEXT NOT NULL,
+        question TEXT NOT NULL,
+        strategy_type TEXT NOT NULL,
+        recommended_side TEXT NOT NULL,
+        market_yes_price REAL NOT NULL,
+        fair_yes_prob REAL,
+        edge_pct REAL NOT NULL,
+        confidence REAL NOT NULL,
+        executed INTEGER NOT NULL DEFAULT 0,
+        reasons_json TEXT NOT NULL,
+        veto_reasons_json TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_pm_signals_time ON pm_signals (created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS pm_logs (
+        id TEXT PRIMARY KEY,
+        level TEXT NOT NULL,
+        message TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_pm_logs_time ON pm_logs (created_at DESC);
     `);
 
     this.migrateColumns();
@@ -549,6 +640,19 @@ export class BotDatabase {
       this.setSetting('paper_initial_balance', 500);
     }
     this.ensureSetting('paper_initial_balance', existingPaper ? existingPaper.balance : 500, now);
+
+    // Seed isolated Polymarket PAPER account & config
+    this.ensureSetting('polymarket_config', DEFAULT_POLYMARKET_CONFIG, now);
+    const existingPmAccount = this.db
+      .prepare('SELECT id FROM pm_account WHERE id = 1')
+      .get() as { id: number } | undefined;
+    if (!existingPmAccount) {
+      this.db
+        .prepare(
+          'INSERT INTO pm_account (id, balance, initial_balance, updated_at) VALUES (1, ?, ?, ?)',
+        )
+        .run(500, 500, now);
+    }
   }
 
   private ensureSetting<T>(key: string, value: T, now: number): void {
@@ -1201,6 +1305,288 @@ export class BotDatabase {
       meta: r.meta_json
         ? safeJsonParse<Record<string, unknown>>(r.meta_json as string, {})
         : null,
+      createdAt: Number(r.created_at),
+    }));
+  }
+
+  // =====================================================================
+  // Isolated Polymarket Prediction Paper Storage (pm_* tables only)
+  // =====================================================================
+
+  getPmAccount(): { balance: number; initialBalance: number; updatedAt: number } {
+    const row = this.db
+      .prepare('SELECT balance, initial_balance, updated_at FROM pm_account WHERE id = 1')
+      .get() as
+      | { balance: number; initial_balance: number; updated_at: number }
+      | undefined;
+    if (!row) {
+      return { balance: 500, initialBalance: 500, updatedAt: Date.now() };
+    }
+    return {
+      balance: Number(row.balance),
+      initialBalance: Number(row.initial_balance),
+      updatedAt: Number(row.updated_at),
+    };
+  }
+
+  savePmAccount(balance: number, initialBalance?: number): void {
+    const now = Date.now();
+    const cur = this.getPmAccount();
+    this.db
+      .prepare(
+        `INSERT INTO pm_account (id, balance, initial_balance, updated_at)
+         VALUES (1, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           balance = excluded.balance,
+           initial_balance = excluded.initial_balance,
+           updated_at = excluded.updated_at`,
+      )
+      .run(balance, initialBalance ?? cur.initialBalance, now);
+  }
+
+  resetPmPaperAccount(balance = 500): {
+    balance: number;
+    initialBalance: number;
+    updatedAt: number;
+  } {
+    const cleanBalance = Math.max(10, Math.min(1_000_000, balance));
+    const now = Date.now();
+    this.db.prepare('DELETE FROM pm_positions').run();
+    this.db.prepare('DELETE FROM pm_trades').run();
+    this.db.prepare('DELETE FROM pm_signals').run();
+    this.db.prepare('DELETE FROM pm_logs').run();
+    this.savePmAccount(cleanBalance, cleanBalance);
+    return { balance: cleanBalance, initialBalance: cleanBalance, updatedAt: now };
+  }
+
+  getPmConfig(): PolymarketConfig {
+    return {
+      ...DEFAULT_POLYMARKET_CONFIG,
+      ...this.getSetting<Partial<PolymarketConfig>>(
+        'polymarket_config',
+        DEFAULT_POLYMARKET_CONFIG,
+      ),
+    };
+  }
+
+  savePmConfig(config: PolymarketConfig): void {
+    this.setSetting('polymarket_config', config);
+  }
+
+  private mapPmPositionRow(row: Record<string, unknown>): PolymarketPosition {
+    return {
+      id: String(row.id),
+      marketId: String(row.market_id),
+      slug: String(row.slug),
+      question: String(row.question),
+      outcome: row.outcome as PolymarketOutcomeSide,
+      tokenId: String(row.token_id),
+      status: row.status as PolymarketPosition['status'],
+      strategyType: row.strategy_type as PolymarketStrategyType,
+      entryPrice: Number(row.entry_price),
+      markPrice: Number(row.mark_price),
+      shares: Number(row.shares),
+      costUsdt: Number(row.cost_usdt),
+      currentValueUsdt: Number(row.current_value_usdt),
+      unrealizedPnl: Number(row.unrealized_pnl),
+      realizedPnl: Number(row.realized_pnl),
+      feesPaid: Number(row.fees_paid),
+      takeProfitPrice: Number(row.take_profit_price),
+      stopLossPrice: Number(row.stop_loss_price),
+      edgeAtEntryPct: Number(row.edge_at_entry_pct),
+      confidence: Number(row.confidence),
+      reasons: safeJsonParse<string[]>(row.reasons_json as string, []),
+      closeReason: row.close_reason ? String(row.close_reason) : null,
+      endDate: row.end_date ? String(row.end_date) : null,
+      openedAt: Number(row.opened_at),
+      closedAt: row.closed_at !== null ? Number(row.closed_at) : null,
+    };
+  }
+
+  upsertPmPosition(pos: PolymarketPosition): void {
+    this.db
+      .prepare(
+        `INSERT INTO pm_positions (
+          id, market_id, slug, question, outcome, token_id, status, strategy_type,
+          entry_price, mark_price, shares, cost_usdt, current_value_usdt,
+          unrealized_pnl, realized_pnl, fees_paid, take_profit_price, stop_loss_price,
+          edge_at_entry_pct, confidence, reasons_json, close_reason, end_date,
+          opened_at, closed_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          status = excluded.status,
+          mark_price = excluded.mark_price,
+          shares = excluded.shares,
+          cost_usdt = excluded.cost_usdt,
+          current_value_usdt = excluded.current_value_usdt,
+          unrealized_pnl = excluded.unrealized_pnl,
+          realized_pnl = excluded.realized_pnl,
+          fees_paid = excluded.fees_paid,
+          close_reason = excluded.close_reason,
+          closed_at = excluded.closed_at`,
+      )
+      .run(
+        pos.id,
+        pos.marketId,
+        pos.slug,
+        pos.question,
+        pos.outcome,
+        pos.tokenId,
+        pos.status,
+        pos.strategyType,
+        pos.entryPrice,
+        pos.markPrice,
+        pos.shares,
+        pos.costUsdt,
+        pos.currentValueUsdt,
+        pos.unrealizedPnl,
+        pos.realizedPnl,
+        pos.feesPaid,
+        pos.takeProfitPrice,
+        pos.stopLossPrice,
+        pos.edgeAtEntryPct,
+        pos.confidence,
+        JSON.stringify(pos.reasons ?? []),
+        pos.closeReason ?? null,
+        pos.endDate ?? null,
+        pos.openedAt,
+        pos.closedAt ?? null,
+      );
+  }
+
+  getPmOpenPositions(): PolymarketPosition[] {
+    const rows = this.db
+      .prepare("SELECT * FROM pm_positions WHERE status = 'OPEN' ORDER BY opened_at DESC")
+      .all() as Record<string, unknown>[];
+    return rows.map((r) => this.mapPmPositionRow(r));
+  }
+
+  getPmClosedPositions(limit = 100): PolymarketPosition[] {
+    const rows = this.db
+      .prepare(
+        "SELECT * FROM pm_positions WHERE status = 'CLOSED' ORDER BY COALESCE(closed_at, opened_at) DESC LIMIT ?",
+      )
+      .all(limit) as Record<string, unknown>[];
+    return rows.map((r) => this.mapPmPositionRow(r));
+  }
+
+  getPmPositionById(id: string): PolymarketPosition | null {
+    const row = this.db
+      .prepare('SELECT * FROM pm_positions WHERE id = ?')
+      .get(id) as Record<string, unknown> | undefined;
+    return row ? this.mapPmPositionRow(row) : null;
+  }
+
+  getPmRecentClosedMarketTimes(): Map<string, number> {
+    const rows = this.db
+      .prepare(
+        "SELECT market_id, MAX(closed_at) as last_closed FROM pm_positions WHERE status = 'CLOSED' AND closed_at IS NOT NULL GROUP BY market_id",
+      )
+      .all() as Array<{ market_id: string; last_closed: number }>;
+    const map = new Map<string, number>();
+    for (const r of rows) {
+      map.set(String(r.market_id), Number(r.last_closed));
+    }
+    return map;
+  }
+
+  insertPmTrade(trade: PolymarketTrade): void {
+    this.db
+      .prepare(
+        `INSERT INTO pm_trades (
+          id, position_id, market_id, question, outcome, action, price, shares,
+          notional_usdt, fee_usdt, realized_pnl, reason, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        trade.id,
+        trade.positionId,
+        trade.marketId,
+        trade.question,
+        trade.outcome,
+        trade.action,
+        trade.price,
+        trade.shares,
+        trade.notionalUsdt,
+        trade.feeUsdt,
+        trade.realizedPnl,
+        trade.reason,
+        trade.createdAt,
+      );
+  }
+
+  getPmRecentTrades(limit = 100): PolymarketTrade[] {
+    const rows = this.db
+      .prepare('SELECT * FROM pm_trades ORDER BY created_at DESC LIMIT ?')
+      .all(limit) as Record<string, unknown>[];
+    return rows.map((r) => ({
+      id: String(r.id),
+      positionId: String(r.position_id),
+      marketId: String(r.market_id),
+      question: String(r.question),
+      outcome: r.outcome as PolymarketOutcomeSide,
+      action: r.action as PolymarketTradeAction,
+      price: Number(r.price),
+      shares: Number(r.shares),
+      notionalUsdt: Number(r.notional_usdt),
+      feeUsdt: Number(r.fee_usdt),
+      realizedPnl: Number(r.realized_pnl),
+      reason: String(r.reason),
+      createdAt: Number(r.created_at),
+    }));
+  }
+
+  insertPmSignal(
+    id: string,
+    market: PolymarketMarket,
+    executed: boolean,
+    createdAt = Date.now(),
+  ): void {
+    this.db
+      .prepare(
+        `INSERT INTO pm_signals (
+          id, market_id, question, strategy_type, recommended_side, market_yes_price,
+          fair_yes_prob, edge_pct, confidence, executed, reasons_json, veto_reasons_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        market.marketId,
+        market.question,
+        market.strategyType,
+        market.recommendedSide,
+        market.yesPrice,
+        market.fairYesProb ?? null,
+        market.edgePct,
+        market.confidence,
+        executed ? 1 : 0,
+        JSON.stringify(market.reasons ?? []),
+        JSON.stringify(market.vetoReasons ?? []),
+        createdAt,
+      );
+  }
+
+  insertPmLog(level: LogLevel, message: string, createdAt = Date.now()): PolymarketLog {
+    const id = `${createdAt}-${Math.random().toString(36).slice(2, 8)}`;
+    this.db
+      .prepare('INSERT INTO pm_logs (id, level, message, created_at) VALUES (?, ?, ?, ?)')
+      .run(id, level, message, createdAt);
+    this.db
+      .prepare(
+        `DELETE FROM pm_logs WHERE id NOT IN (SELECT id FROM pm_logs ORDER BY created_at DESC LIMIT 250)`,
+      )
+      .run();
+    return { id, level, message, createdAt };
+  }
+
+  getPmRecentLogs(limit = 50): PolymarketLog[] {
+    const rows = this.db
+      .prepare('SELECT * FROM pm_logs ORDER BY created_at DESC LIMIT ?')
+      .all(limit) as Record<string, unknown>[];
+    return rows.map((r) => ({
+      id: String(r.id),
+      level: r.level as LogLevel,
+      message: String(r.message),
       createdAt: Number(r.created_at),
     }));
   }

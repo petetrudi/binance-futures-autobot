@@ -466,6 +466,142 @@ export interface DashboardSnapshot {
   settings: SettingsView;
 }
 
+export type PolymarketStrategyType = 'CRYPTO_PRICE_MODEL' | 'ARBITRAGE_PAIR' | 'MARKET_WATCH';
+
+export type PolymarketOutcomeSide = 'YES' | 'NO' | 'BOTH';
+
+export interface PolymarketConfig {
+  autoTradeEnabled: boolean;
+  maxConcurrentPositions: number;
+  maxAllocationPerTradePct: number;
+  minEdgePct: number;
+  minLiquidityUsdt: number;
+  minVolume24hUsdt: number;
+  maxSpreadPct: number;
+  takeProfitPct: number;
+  stopLossPct: number;
+  scanIntervalSeconds: number;
+}
+
+export interface PolymarketMarket {
+  marketId: string;
+  conditionId: string;
+  slug: string;
+  question: string;
+  category: 'CRYPTO' | 'GENERAL';
+  endDate: string | null;
+  yesTokenId: string;
+  noTokenId: string;
+  yesPrice: number;
+  noPrice: number;
+  bestBid: number;
+  bestAsk: number;
+  spread: number;
+  volume24hr: number;
+  liquidity: number;
+  acceptingOrders: boolean;
+  cryptoSymbol?: string;
+  strikePrice?: number;
+  direction?: 'ABOVE' | 'BELOW' | 'REACH' | 'DIP';
+  spotPrice?: number;
+  fairYesProb?: number;
+  edgePct: number;
+  recommendedSide: PolymarketOutcomeSide | 'HOLD';
+  strategyType: PolymarketStrategyType;
+  confidence: number;
+  reasons: string[];
+  vetoReasons: string[];
+  updatedAt: number;
+}
+
+export interface PolymarketPosition {
+  id: string;
+  marketId: string;
+  slug: string;
+  question: string;
+  outcome: PolymarketOutcomeSide;
+  tokenId: string;
+  status: PositionStatus;
+  strategyType: PolymarketStrategyType;
+  entryPrice: number;
+  markPrice: number;
+  shares: number;
+  costUsdt: number;
+  currentValueUsdt: number;
+  unrealizedPnl: number;
+  realizedPnl: number;
+  feesPaid: number;
+  takeProfitPrice: number;
+  stopLossPrice: number;
+  edgeAtEntryPct: number;
+  confidence: number;
+  reasons: string[];
+  closeReason: string | null;
+  endDate: string | null;
+  openedAt: number;
+  closedAt: number | null;
+}
+
+export type PolymarketTradeAction =
+  | 'OPEN'
+  | 'CLOSE_TP'
+  | 'CLOSE_SL'
+  | 'CLOSE_RESOLVED'
+  | 'CLOSE_MANUAL';
+
+export interface PolymarketTrade {
+  id: string;
+  positionId: string;
+  marketId: string;
+  question: string;
+  outcome: PolymarketOutcomeSide;
+  action: PolymarketTradeAction;
+  price: number;
+  shares: number;
+  notionalUsdt: number;
+  feeUsdt: number;
+  realizedPnl: number;
+  reason: string;
+  createdAt: number;
+}
+
+export interface PolymarketLog {
+  id: string;
+  level: LogLevel;
+  message: string;
+  createdAt: number;
+}
+
+export interface PolymarketAccountSummary {
+  mode: 'PAPER';
+  initialBalance: number;
+  cashBalance: number;
+  positionsValue: number;
+  totalEquity: number;
+  unrealizedPnl: number;
+  realizedPnl: number;
+  roiPct: number;
+  totalTrades: number;
+  winCount: number;
+  lossCount: number;
+  winRatePct: number;
+  openPositionsCount: number;
+}
+
+export interface PolymarketSnapshot {
+  running: boolean;
+  scanning: boolean;
+  lastScanAt: number | null;
+  lastError: string | null;
+  account: PolymarketAccountSummary;
+  config: PolymarketConfig;
+  markets: PolymarketMarket[];
+  positions: PolymarketPosition[];
+  closedPositions: PolymarketPosition[];
+  trades: PolymarketTrade[];
+  logs: PolymarketLog[];
+}
+
 export type WsMessage =
   | { type: 'snapshot'; data: DashboardSnapshot }
   | { type: 'tick'; data: { status: BotStatus; account: AccountSummary; positions: Position[] } }

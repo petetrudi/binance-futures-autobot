@@ -8,6 +8,8 @@ import type {
   CandleChartResponse,
   DashboardSnapshot,
   NewsItem,
+  PolymarketConfig,
+  PolymarketSnapshot,
   Position,
   ScannerCandidate,
   SettingsUpdatePayload,
@@ -132,6 +134,29 @@ export const api = {
     }),
   updateSettings: (payload: SettingsUpdatePayload) =>
     request<SettingsView>('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  getPolymarketSnapshot: () =>
+    request<PolymarketSnapshot>('/api/polymarket/snapshot'),
+  startPolymarket: () =>
+    request<PolymarketSnapshot>('/api/polymarket/start', { method: 'POST' }),
+  pausePolymarket: () =>
+    request<PolymarketSnapshot>('/api/polymarket/pause', { method: 'POST' }),
+  scanPolymarket: () =>
+    request<PolymarketSnapshot>('/api/polymarket/scan', { method: 'POST' }),
+  closePolymarketPosition: (id: string) =>
+    request<PolymarketSnapshot>(
+      `/api/polymarket/positions/${encodeURIComponent(id)}/close`,
+      { method: 'POST' },
+    ),
+  resetPolymarketPaper: (balance = 500) =>
+    request<PolymarketSnapshot>('/api/polymarket/paper/reset', {
+      method: 'POST',
+      body: JSON.stringify({ balance }),
+    }),
+  updatePolymarketConfig: (payload: Partial<PolymarketConfig>) =>
+    request<PolymarketSnapshot>('/api/polymarket/config', {
       method: 'PUT',
       body: JSON.stringify(payload),
     }),

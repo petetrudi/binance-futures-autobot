@@ -15,6 +15,7 @@ import { createGzipMiddleware } from './http/compression.js';
 import { BinanceFuturesClient } from './market/binanceClient.js';
 import { MarketStream } from './market/marketStream.js';
 import { TelegramNotifier } from './notifications/telegramNotifier.js';
+import { PolymarketOrchestrator } from './polymarket/polymarketOrchestrator.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '../..');
@@ -69,11 +70,13 @@ const orchestrator = new BotOrchestrator(
   process.env.LIVE_TRADING_CONFIRMED === 'true',
 );
 
+const polymarketOrchestrator = new PolymarketOrchestrator(db, marketStream);
+
 const app = express();
 app.use(cors());
 app.use(createGzipMiddleware());
 app.use(express.json({ limit: '1mb' }));
-app.use('/api', createApiRouter(orchestrator, db, pinAuth));
+app.use('/api', createApiRouter(orchestrator, db, pinAuth, polymarketOrchestrator));
 
 // Serve built web frontend in production if present
 const webDistDir = path.join(rootDir, 'web', 'dist');
@@ -148,13 +151,14 @@ orchestrator.on('log', (data) => broadcast({ type: 'log', data }));
 server.listen(PORT, () => {
   console.log(`[Server] Binance Futures AutoBot listening on http://localhost:${PORT}`);
   void orchestrator.startEngine();
+  void polymarketOrchestrator.startEngine();
 });
 
 async function gracefulShutdown(): Promise<void> {
   console.log('\n[Server] Shutting down...');
   wss.close();
   server.close();
-  await orchestrator.shutdown();
+  await Promise.allSettled([orchestrator.shutdown(), polymarketOrchestrator.shutdown()]);
   process.exit(0);
 }
 

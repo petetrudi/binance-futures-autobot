@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import {
   FlaskConical,
+  Globe,
   LayoutDashboard,
   LineChart,
   Newspaper,
@@ -31,13 +32,18 @@ const SettingsAndHistoryTab = lazy(() =>
     default: m.SettingsAndHistoryTab,
   })),
 );
+const PolymarketTab = lazy(() =>
+  import('./components/PolymarketTab.js').then((m) => ({
+    default: m.PolymarketTab,
+  })),
+);
 const RealtimeChartTab = lazy(() =>
   import('./components/RealtimeChartTab.js').then((m) => ({
     default: m.RealtimeChartTab,
   })),
 );
 
-type BaseTabId = 'overview' | 'scanner' | 'news' | 'backtest' | 'settings';
+type BaseTabId = 'overview' | 'scanner' | 'news' | 'backtest' | 'polymarket' | 'settings';
 type TabId = BaseTabId | 'chart';
 
 const TABS: Array<{ id: BaseTabId; label: string; icon: typeof LayoutDashboard }> = [
@@ -45,6 +51,7 @@ const TABS: Array<{ id: BaseTabId; label: string; icon: typeof LayoutDashboard }
   { id: 'scanner', label: 'Auto-Scanner', icon: Radar },
   { id: 'news', label: 'News & AI', icon: Newspaper },
   { id: 'backtest', label: 'Backtest Lab', icon: FlaskConical },
+  { id: 'polymarket', label: 'Polymarket', icon: Globe },
   { id: 'settings', label: 'History & Settings', icon: Sliders },
 ];
 
@@ -299,6 +306,8 @@ export function App() {
               }
             />
           )}
+
+          {tab === 'polymarket' && <PolymarketTab />}
 
           {tab === 'settings' && (
             <SettingsAndHistoryTab
