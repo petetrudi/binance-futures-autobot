@@ -117,15 +117,14 @@ describe('Risk management engine', () => {
       nowMs: Date.now(),
     });
 
-    // Working capital cap = 500 USDT (lead copy trading setup).
-    // Risk = 0.75% = 3.75 USDT. SL distance = 3/150 = 2%.
-    // Desired notional = 3.75 / 0.02 = 187.5 USDT.
-    // Max margin = 10% of 500 = 50 USDT. Leverage 2x => max notional = 100 USDT.
-    // Target notional = min(187.5, 100) = 100 USDT.
-    // Qty = 100 / 150 = 0.6 SOL. Required margin = 45 USDT (<= 50 USDT).
+    // Working capital cap = 500 USDT.
+    // Signal confidence 78 (< 80) resolves to TIER_B (0.50x risk = $2.50, 5x isolated).
+    // SL distance = 3/150 = 2%. Desired notional = 2.50 / 0.02 = 125 USDT.
+    // Max margin = 10% of 500 = 50 USDT; at 5x max notional = 250 USDT => qty = 125/150 = 0.8 SOL.
     expect(res.approved).toBe(true);
-    expect(res.quantity).toBe(0.6);
-    expect(res.requiredMarginUsdt).toBeLessThanOrEqual(51);
+    expect(res.leverage).toBe(5);
+    expect(res.quantity).toBe(0.8);
+    expect(res.requiredMarginUsdt).toBeLessThanOrEqual(50);
     expect(res.estimatedLiquidationPrice).toBeLessThan(147);
   });
 
@@ -226,72 +225,145 @@ describe('Risk management engine', () => {
     expect(lossCooldownRes.rejectionReason?.toLowerCase()).toContain('loss cooldown');
   });
 
-  it('enforces per-cycle, 20m same-side gap pacing, and blocks stacking while same-side trade is underwater', async () => {
+  it('enforces per-cycle, 60m same-side & 45m cross-side gap pacing, and blocks stacking while underwater', async () => {
     const { evaluateCorrelationPacing } = await import('../risk/riskManager.js');
     const now = Date.now();
 
     // Already opened 1 LONG this scan cycle -> block second LONG burst in same cycle
     expect(evaluateCorrelationPacing('LONG', [], 1, now)).toMatch(/cycle/i);
 
-    // Existing LONG opened only 5 minutes ago (< 20m) -> block stacking correlated entries across adjacent cycles
+    // Existing LONG opened only 10 minutes ago (< 60m) -> block stacking same-direction entries
     const freshLong = {
       ...makeOpenPosition('NEARUSDT', 'LONG'),
-      openedAt: now - 5 * 60_000,
+      openedAt: now - 10 * 60_000,
       isolatedMargin: 50,
       unrealizedPnl: 0.2,
     };
-    expect(evaluateCorrelationPacing('LONG', [freshLong], 0, now)).toMatch(/20m/i);
+    expect(evaluateCorrelationPacing('LONG', [freshLong], 0, now)).toMatch(/60m/i);
 
-    // Existing open LONG (>= 20m old) is currently red > 1.5% ROE -> block stacking more LONGs
+    // Cross-direction Sniper whipsaw pacing: SHORT blocked within 45m of a fresh LONG open, or in same cycle
+    expect(evaluateCorrelationPacing('SHORT', [freshLong], 0, now, 0)).toMatch(/45m/i);
+    expect(evaluateCorrelationPacing('SHORT', [], 0, now, 1)).toMatch(/cycle/i);
+
+    // Existing open LONG (>= 60m old) is currently red > 1.5% ROE -> block stacking more LONGs
     const redLong = {
       ...makeOpenPosition('ETHUSDT', 'LONG'),
-      openedAt: now - 30 * 60_000,
+      openedAt: now - 70 * 60_000,
       isolatedMargin: 50,
       unrealizedPnl: -1.1, // -2.2% ROE
     };
     expect(evaluateCorrelationPacing('LONG', [redLong], 0, now)).toMatch(/under pressure|losing|drawdown/i);
 
-    // Existing LONG >= 20m old & healthy/green -> allow next cycle's LONG
+    // Existing LONG >= 60m old & healthy/green -> allow next cycle's LONG
     const greenLong = {
       ...makeOpenPosition('ETHUSDT', 'LONG'),
-      openedAt: now - 30 * 60_000,
+      openedAt: now - 70 * 60_000,
       isolatedMargin: 50,
       unrealizedPnl: 1.4,
     };
     expect(evaluateCorrelationPacing('LONG', [greenLong], 0, now, 0)).toBeNull();
-
-    // Cross-direction whipsaw pacing: SHORT blocked within 12m of a fresh LONG open, or in same cycle
-    expect(evaluateCorrelationPacing('SHORT', [freshLong], 0, now, 0)).toMatch(/12m/i);
-    expect(evaluateCorrelationPacing('SHORT', [], 0, now, 1)).toMatch(/cycle/i);
   });
 
-  it('applies conviction-tiered sizing probes and 15m global post-SL whipsaw cooldown', () => {
+  it('scales dynamic leverage 3x-10x by conviction tier, SL distance, liquidity, user cap, and enforces daily SL guard', () => {
     const now = Date.now();
-    const highConv = evaluateRisk({
-      signal: makeSignal({ regime: 'STRONG_TREND_UP', confidence: 78 }),
-      account: makeAccount(),
-      openPositions: [],
-      symbolFilter: SOL_FILTER,
-      recentClosedSymbolTimes: new Map(),
-      riskConfig: { ...DEFAULT_RISK_CONFIG, defaultLeverage: 5 },
-      botState: { killSwitchActive: false, running: true },
-      nowMs: now,
-    });
-    const probeConv = evaluateRisk({
-      signal: makeSignal({ regime: 'RANGING', confidence: 72, reasons: ['Range mean-reversion'] }),
-      account: makeAccount(),
-      openPositions: [],
-      symbolFilter: SOL_FILTER,
-      recentClosedSymbolTimes: new Map(),
-      riskConfig: { ...DEFAULT_RISK_CONFIG, defaultLeverage: 5 },
-      botState: { killSwitchActive: false, running: true },
-      nowMs: now,
-    });
-    expect(highConv.approved).toBe(true);
-    expect(probeConv.approved).toBe(true);
-    expect(probeConv.riskUsdt).toBeLessThan(highConv.riskUsdt * 0.65);
 
-    // Another symbol hit hard SL 5m ago -> 15m market whipsaw pause blocks new entries
+    // 1. TIER_S with tight SL <= 2.5% and >= $30M 24h volume -> full 10x leverage and 1.0x risk
+    const tierS = evaluateRisk({
+      signal: makeSignal({
+        convictionTier: 'TIER_S',
+        confidence: 87,
+        entryPrice: 150,
+        stopLoss: 147, // 2.0% SL
+        quoteVolume24h: 120_000_000,
+      }),
+      account: makeAccount(),
+      openPositions: [],
+      symbolFilter: SOL_FILTER,
+      recentClosedSymbolTimes: new Map(),
+      riskConfig: DEFAULT_RISK_CONFIG,
+      botState: { killSwitchActive: false, running: true },
+      nowMs: now,
+    });
+    expect(tierS.approved).toBe(true);
+    expect(tierS.leverage).toBe(10);
+    expect(tierS.riskUsdt).toBeGreaterThan(4.5);
+
+    // 2. TIER_S with wider SL (3.0%) auto-downshifts from 10x to 7x to preserve liquidation cushion
+    const tierSWideSl = evaluateRisk({
+      signal: makeSignal({
+        convictionTier: 'TIER_S',
+        confidence: 87,
+        entryPrice: 150,
+        stopLoss: 145.5, // 3.0% SL
+        quoteVolume24h: 120_000_000,
+      }),
+      account: makeAccount(),
+      openPositions: [],
+      symbolFilter: SOL_FILTER,
+      recentClosedSymbolTimes: new Map(),
+      riskConfig: DEFAULT_RISK_CONFIG,
+      botState: { killSwitchActive: false, running: true },
+      nowMs: now,
+    });
+    expect(tierSWideSl.approved).toBe(true);
+    expect(tierSWideSl.leverage).toBe(7);
+
+    // 3. TIER_A with SL <= 3.2% -> 7x leverage and 0.75x risk (~$3.75)
+    const tierA = evaluateRisk({
+      signal: makeSignal({
+        convictionTier: 'TIER_A',
+        confidence: 82,
+        entryPrice: 150,
+        stopLoss: 147,
+      }),
+      account: makeAccount(),
+      openPositions: [],
+      symbolFilter: SOL_FILTER,
+      recentClosedSymbolTimes: new Map(),
+      riskConfig: DEFAULT_RISK_CONFIG,
+      botState: { killSwitchActive: false, running: true },
+      nowMs: now,
+    });
+    expect(tierA.approved).toBe(true);
+    expect(tierA.leverage).toBe(7);
+    expect(tierA.riskUsdt).toBeGreaterThan(3.0);
+    expect(tierA.riskUsdt).toBeLessThan(tierS.riskUsdt);
+
+    // 4. TIER_B with wide SL (3.6%) -> drops to 3x leverage and 0.50x risk (~$2.50)
+    const tierBWide = evaluateRisk({
+      signal: makeSignal({
+        convictionTier: 'TIER_B',
+        confidence: 76,
+        entryPrice: 150,
+        stopLoss: 144.6, // 3.6% SL
+      }),
+      account: makeAccount(),
+      openPositions: [],
+      symbolFilter: SOL_FILTER,
+      recentClosedSymbolTimes: new Map(),
+      riskConfig: DEFAULT_RISK_CONFIG,
+      botState: { killSwitchActive: false, running: true },
+      nowMs: now,
+    });
+    expect(tierBWide.approved).toBe(true);
+    expect(tierBWide.leverage).toBe(3);
+    expect(tierBWide.riskUsdt).toBeLessThan(tierA.riskUsdt * 0.78);
+
+    // 5. Lower user defaultLeverage cap (e.g. 5x) clamps TIER_S cleanly to 5x
+    const capped = evaluateRisk({
+      signal: makeSignal({ convictionTier: 'TIER_S', confidence: 88, quoteVolume24h: 90_000_000 }),
+      account: makeAccount(),
+      openPositions: [],
+      symbolFilter: SOL_FILTER,
+      recentClosedSymbolTimes: new Map(),
+      riskConfig: { ...DEFAULT_RISK_CONFIG, defaultLeverage: 5 },
+      botState: { killSwitchActive: false, running: true },
+      nowMs: now,
+    });
+    expect(capped.approved).toBe(true);
+    expect(capped.leverage).toBe(5);
+
+    // 6. Another symbol hit hard SL 5m ago -> 15m global market whipsaw pause blocks new entries
     const whipsawBlocked = evaluateRisk({
       signal: makeSignal({ symbol: 'SOLUSDT' }),
       account: makeAccount(),
@@ -305,5 +377,20 @@ describe('Risk management engine', () => {
     });
     expect(whipsawBlocked.approved).toBe(false);
     expect(whipsawBlocked.rejectionReason?.toLowerCase()).toContain('whipsaw cooldown');
+
+    // 7. Daily hard-SL stop (>= 2 SL exits today) pauses further entries for the UTC day
+    const dailySlStopped = evaluateRisk({
+      signal: makeSignal({ symbol: 'ETHUSDT', convictionTier: 'TIER_S', confidence: 90 }),
+      account: makeAccount(),
+      openPositions: [],
+      symbolFilter: SOL_FILTER,
+      recentClosedSymbolTimes: new Map(),
+      dailySlLossCount: 2,
+      riskConfig: DEFAULT_RISK_CONFIG,
+      botState: { killSwitchActive: false, running: true },
+      nowMs: now,
+    });
+    expect(dailySlStopped.approved).toBe(false);
+    expect(dailySlStopped.rejectionReason?.toLowerCase()).toContain('daily sl guard');
   });
 });

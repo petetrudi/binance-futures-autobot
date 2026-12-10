@@ -499,6 +499,37 @@ export class BotDatabase {
       this.setSetting('migrated_loss_protection_v4', true);
     }
 
+    const migratedSniperDynamicV5 = this.getSetting<boolean>('migrated_sniper_dynamic_v5', false);
+    if (!migratedSniperDynamicV5) {
+      const latestRisk = this.getSetting<Partial<RiskConfig>>('risk_config', {});
+      this.saveRiskConfig({
+        ...DEFAULT_RISK_CONFIG,
+        ...latestRisk,
+        defaultLeverage: DEFAULT_RISK_CONFIG.defaultLeverage,
+        riskPerTradePct: DEFAULT_RISK_CONFIG.riskPerTradePct,
+        maxMarginPerTradePct: DEFAULT_RISK_CONFIG.maxMarginPerTradePct,
+        maxConcurrentPositions: DEFAULT_RISK_CONFIG.maxConcurrentPositions,
+        maxSameDirectionPositions: DEFAULT_RISK_CONFIG.maxSameDirectionPositions,
+      });
+
+      const latestStrat = this.getSetting<Partial<StrategyConfig>>('strategy_config', {});
+      this.saveStrategyConfig({
+        ...DEFAULT_STRATEGY_CONFIG,
+        ...latestStrat,
+        minVolume24hUsdt: DEFAULT_STRATEGY_CONFIG.minVolume24hUsdt,
+        scannerTopN: DEFAULT_STRATEGY_CONFIG.scannerTopN,
+        minConfidence: DEFAULT_STRATEGY_CONFIG.minConfidence,
+        minAdx: DEFAULT_STRATEGY_CONFIG.minAdx,
+        stopLossAtrMultiplier: DEFAULT_STRATEGY_CONFIG.stopLossAtrMultiplier,
+        tp1RiskReward: DEFAULT_STRATEGY_CONFIG.tp1RiskReward,
+        tp2RiskReward: DEFAULT_STRATEGY_CONFIG.tp2RiskReward,
+        tp3RiskReward: DEFAULT_STRATEGY_CONFIG.tp3RiskReward,
+        tp1ClosePct: DEFAULT_STRATEGY_CONFIG.tp1ClosePct,
+        tp2ClosePct: DEFAULT_STRATEGY_CONFIG.tp2ClosePct,
+      });
+      this.setSetting('migrated_sniper_dynamic_v5', true);
+    }
+
     const existingPaper = this.db
       .prepare('SELECT id, balance FROM paper_account WHERE id = 1')
       .get() as { id: number; balance: number } | undefined;
@@ -833,6 +864,29 @@ export class BotDatabase {
       map.set(r.symbol, Number(r.last_loss));
     }
     return map;
+  }
+
+  /**
+   * Counts losing stop-loss / reconciled exits within the current UTC day
+   * so the daily SL guard pauses entries after consecutive daily stop-outs.
+   */
+  getDailySlLossCount(mode: TradingMode, dayStartMs: number): number {
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) as cnt
+         FROM positions
+         WHERE mode = ?
+           AND status = 'CLOSED'
+           AND closed_at IS NOT NULL
+           AND closed_at >= ?
+           AND realized_pnl < 0
+           AND (
+             close_reason LIKE '%Stop Loss%'
+             OR close_reason LIKE 'Reconciled closed%'
+           )`,
+      )
+      .get(mode, dayStartMs) as { cnt: number } | undefined;
+    return Number(row?.cnt ?? 0);
   }
 
   insertTrade(trade: TradeRecord): void {

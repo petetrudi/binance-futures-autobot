@@ -455,6 +455,7 @@ export class BotOrchestrator extends EventEmitter {
             btcChange15mPct,
             btcTrend1h,
             btcTrend15m,
+            quoteVolume24h: candidate.quoteVolume24h,
             strategyConfig: this.strategyConfig,
           });
 
@@ -473,6 +474,7 @@ export class BotOrchestrator extends EventEmitter {
                 btcTrend1h,
                 btcTrend15m,
                 oiChangePct,
+                quoteVolume24h: candidate.quoteVolume24h,
                 strategyConfig: this.strategyConfig,
               });
             }
@@ -539,6 +541,13 @@ export class BotOrchestrator extends EventEmitter {
               const filter = this.getFilter(candidate.symbol, candidate.lastPrice);
               const recentClosed = this.db.getRecentClosedSymbolTimes(this.mode);
               const recentLosses = this.db.getRecentLossSymbolTimes(this.mode);
+              const nowDate = new Date(nowExec);
+              const dayStartMs = Date.UTC(
+                nowDate.getUTCFullYear(),
+                nowDate.getUTCMonth(),
+                nowDate.getUTCDate(),
+              );
+              const dailySlLossCount = this.db.getDailySlLossCount(this.mode, dayStartMs);
               const riskEval = evaluateRisk({
                 signal,
                 account,
@@ -546,6 +555,7 @@ export class BotOrchestrator extends EventEmitter {
                 symbolFilter: filter,
                 recentClosedSymbolTimes: recentClosed,
                 recentLossSymbolTimes: recentLosses,
+                dailySlLossCount,
                 riskConfig: this.riskConfig,
                 botState: {
                   killSwitchActive: this.killSwitchActive,
@@ -568,7 +578,7 @@ export class BotOrchestrator extends EventEmitter {
                   this.log(
                     'SUCCESS',
                     'Execution',
-                    `Opened ${opened.side} ${opened.symbol} @ ${opened.entryPrice} (${opened.quantity} qty, ${opened.leverage}x)`,
+                    `Opened ${opened.side} ${opened.symbol} @ ${opened.entryPrice} (${opened.quantity} qty, ${opened.leverage}x${signal.convictionTier ? ` ${signal.convictionTier}` : ''})`,
                     {
                       positionId: opened.id,
                       stopLoss: opened.stopLoss,

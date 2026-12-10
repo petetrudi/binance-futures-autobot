@@ -21,7 +21,7 @@ describe('BotDatabase (node:sqlite)', () => {
     const paper = db.getPaperAccount();
 
     expect(risk.defaultLeverage).toBe(DEFAULT_RISK_CONFIG.defaultLeverage);
-    expect(risk.maxSameDirectionPositions).toBe(3);
+    expect(risk.maxSameDirectionPositions).toBe(DEFAULT_RISK_CONFIG.maxSameDirectionPositions);
     expect(strategy.minConfidence).toBe(DEFAULT_STRATEGY_CONFIG.minConfidence);
     expect(paper.balance).toBe(500);
     db.close();
@@ -270,35 +270,36 @@ describe('BotDatabase (node:sqlite)', () => {
     try {
       migrated = new BotDatabase(dbPath);
       const strat = migrated.getStrategyConfig();
-      expect(strat.tp1RiskReward).toBe(1.2);
-      expect(strat.tp2RiskReward).toBe(2.0);
-      expect(strat.tp3RiskReward).toBe(3.2);
-      expect(strat.tp1ClosePct).toBe(40);
-      expect(strat.tp2ClosePct).toBe(35);
+      expect(strat.tp1RiskReward).toBe(1.0);
+      expect(strat.tp2RiskReward).toBe(1.7);
+      expect(strat.tp3RiskReward).toBe(2.6);
+      expect(strat.tp1ClosePct).toBe(55);
+      expect(strat.tp2ClosePct).toBe(25);
       expect(strat.stopLossAtrMultiplier).toBe(1.8);
-      expect(strat.scannerTopN).toBe(20);
-      expect(strat.minConfidence).toBe(70);
-      expect(strat.minVolume24hUsdt).toBe(15_000_000);
+      expect(strat.scannerTopN).toBe(15);
+      expect(strat.minConfidence).toBe(75);
+      expect(strat.minAdx).toBe(22);
+      expect(strat.minVolume24hUsdt).toBe(30_000_000);
 
-      // Subsequent custom user change (e.g. 15 pairs and 60% confidence) should persist across restarts
-      migrated.saveStrategyConfig({ ...strat, scannerTopN: 15, minConfidence: 60 });
+      // Subsequent custom user change (e.g. 12 pairs and 80% confidence) should persist across restarts
+      migrated.saveStrategyConfig({ ...strat, scannerTopN: 12, minConfidence: 80 });
       migrated.close();
       migrated = new BotDatabase(dbPath);
-      expect(migrated.getStrategyConfig().scannerTopN).toBe(15);
-      expect(migrated.getStrategyConfig().minConfidence).toBe(60);
+      expect(migrated.getStrategyConfig().scannerTopN).toBe(12);
+      expect(migrated.getStrategyConfig().minConfidence).toBe(80);
 
-      // Balanced Lead Trader portfolio guard unlocks/caps risk while keeping user leverage
-      expect(migrated.getRiskConfig().defaultLeverage).toBe(5);
-      expect(migrated.getRiskConfig().riskPerTradePct).toBe(0.75);
-      expect(migrated.getRiskConfig().maxConcurrentPositions).toBe(5);
-      expect(migrated.getRiskConfig().maxSameDirectionPositions).toBe(3);
+      // Sniper dynamic 3x-10x portfolio guard sets 10x cap, 1.0% TIER_S budget, and max 2 concurrent slots
+      expect(migrated.getRiskConfig().defaultLeverage).toBe(10);
+      expect(migrated.getRiskConfig().riskPerTradePct).toBe(1.0);
+      expect(migrated.getRiskConfig().maxConcurrentPositions).toBe(2);
+      expect(migrated.getRiskConfig().maxSameDirectionPositions).toBe(2);
       expect(migrated.getRiskConfig().maxDailyLossPct).toBe(5);
       expect(migrated.getRiskConfig().symbolCooldownMinutes).toBe(90);
 
-      migrated.saveRiskConfig({ ...migrated.getRiskConfig(), maxSameDirectionPositions: 4 });
+      migrated.saveRiskConfig({ ...migrated.getRiskConfig(), defaultLeverage: 7 });
       migrated.close();
       migrated = new BotDatabase(dbPath);
-      expect(migrated.getRiskConfig().maxSameDirectionPositions).toBe(4);
+      expect(migrated.getRiskConfig().defaultLeverage).toBe(7);
 
       // Legacy non-crypto news removed and false-positive Lexicon Black Swan re-scored cleanly
       const cleanedNews = migrated.getRecentNews(20);
@@ -468,6 +469,17 @@ describe('BotDatabase (node:sqlite)', () => {
     expect(lossMap.get('NEARUSDT')).toBe(now - 120_000);
     expect(lossMap.has('ENAUSDT')).toBe(false);
     expect(lossMap.has('SOLUSDT')).toBe(false);
+
+    // Yesterday SL exit must NOT count toward today's daily SL loss guard
+    db.upsertPosition({
+      ...basePos,
+      id: 'yesterday-sl',
+      symbol: 'BNBUSDT',
+      realizedPnl: -3.5,
+      closeReason: 'Hard Stop Loss triggered at 450',
+      closedAt: now - 30 * 3_600_000,
+    });
+    expect(db.getDailySlLossCount('TESTNET', now - 10 * 60_000)).toBe(1);
     db.close();
   });
 });

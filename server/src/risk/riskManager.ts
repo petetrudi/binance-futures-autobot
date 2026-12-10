@@ -16,6 +16,8 @@ export interface RiskEvaluationInput {
   symbolFilter: SymbolFilter;
   recentClosedSymbolTimes: Map<string, number>;
   recentLossSymbolTimes?: Map<string, number>;
+  dailySlLossCount?: number;
+  maxDailySlLosses?: number;
   riskConfig?: RiskConfig;
   botState: { killSwitchActive: boolean; running: boolean };
   nowMs?: number;
@@ -51,30 +53,81 @@ export function estimateIsolatedLiquidationPrice(
   return entryPrice * (1 + marginRatio);
 }
 
-/**
- * Scales per-trade risk budget by signal conviction & regime so marginal/ranging
- * entries act as smaller probes (~0.41% risk) while high-conviction aligned trends take full 1.0x size.
- */
-export function computeConvictionRiskMultiplier(signal: TradeSignal): number {
+export type ConvictionTier = 'TIER_S' | 'TIER_A' | 'TIER_B';
+
+function inferConvictionTier(signal: TradeSignal): ConvictionTier {
   const isMeanReversion = signal.reasons.some((r) =>
     /mean-reversion|exhaustion/i.test(r),
   );
-  if (signal.regime === 'RANGING' || signal.confidence < 75 || isMeanReversion) {
-    return 0.55;
+  if (isMeanReversion || signal.regime === 'RANGING' || signal.regime === 'HIGH_VOLATILITY_CHOP') {
+    return 'TIER_B';
   }
-  if (
-    (signal.regime === 'STRONG_TREND_UP' || signal.regime === 'STRONG_TREND_DOWN') &&
-    signal.confidence >= 76
-  ) {
-    return 1.0;
+  if (signal.convictionTier) {
+    return signal.convictionTier;
   }
-  return 0.75;
+  const isStrongTrend =
+    signal.regime === 'STRONG_TREND_UP' || signal.regime === 'STRONG_TREND_DOWN';
+  const adxOkS = signal.adx14 === undefined || signal.adx14 >= 28;
+  const chopOkS = signal.choppiness14 === undefined || signal.choppiness14 <= 45;
+  const volOkS = signal.volumeRatio === undefined || signal.volumeRatio >= 1.35;
+  const btcOkS = signal.btcAligned !== false;
+  if (isStrongTrend && signal.confidence >= 85 && adxOkS && chopOkS && volOkS && btcOkS) {
+    return 'TIER_S';
+  }
+  const adxOkA = signal.adx14 === undefined || signal.adx14 >= 25;
+  const chopOkA = signal.choppiness14 === undefined || signal.choppiness14 <= 50;
+  if (isStrongTrend && signal.confidence >= 80 && adxOkA && chopOkA) {
+    return 'TIER_A';
+  }
+  return 'TIER_B';
 }
 
 /**
- * Prevents stacking multiple entries in one scan cycle, rapid-fire cross-direction
- * whipsaw entries (< 12m apart), correlated same-direction bets (< 20m apart), or
- * stacking while any existing same-side position is suffering >1.5% ROE drawdown.
+ * Resolves dynamic isolated leverage (3x-10x) and risk multiplier from conviction tier,
+ * stop-loss distance (to preserve liquidation cushion), and liquidity, clamped by maxAllowedLeverage.
+ */
+export function resolveDynamicLeverageAndRisk(
+  signal: TradeSignal,
+  stopDistPct: number,
+  maxAllowedLeverage: number,
+): { tier: ConvictionTier; leverage: number; riskMultiplier: number } {
+  const tier = inferConvictionTier(signal);
+  let targetLeverage = 3;
+  let riskMultiplier = 0.5;
+
+  if (tier === 'TIER_S') {
+    riskMultiplier = 1.0;
+    const liquidFor10x =
+      signal.quoteVolume24h === undefined || signal.quoteVolume24h >= 30_000_000;
+    if (stopDistPct <= 0.025 && liquidFor10x) {
+      targetLeverage = 10;
+    } else if (stopDistPct <= 0.032) {
+      targetLeverage = 7;
+    } else {
+      targetLeverage = 5;
+    }
+  } else if (tier === 'TIER_A') {
+    riskMultiplier = 0.75;
+    targetLeverage = stopDistPct <= 0.032 ? 7 : 5;
+  } else {
+    riskMultiplier = 0.5;
+    targetLeverage = stopDistPct <= 0.03 && signal.regime !== 'RANGING' ? 5 : 3;
+  }
+
+  const leverage = Math.max(1, Math.min(targetLeverage, Math.max(1, maxAllowedLeverage)));
+  return { tier, leverage, riskMultiplier };
+}
+
+/**
+ * Returns the conviction risk multiplier (1.0x TIER_S, 0.75x TIER_A, 0.50x TIER_B).
+ */
+export function computeConvictionRiskMultiplier(signal: TradeSignal): number {
+  return resolveDynamicLeverageAndRisk(signal, 0.02, 10).riskMultiplier;
+}
+
+/**
+ * Enforces Sniper entry pacing: max 1 entry per cycle, >= 60m same-direction gap,
+ * >= 45m cross-direction gap, and blocks stacking while same-side ROE <= -1.5%.
  */
 export function evaluateCorrelationPacing(
   side: 'LONG' | 'SHORT',
@@ -89,19 +142,19 @@ export function evaluateCorrelationPacing(
   if (openedTotalThisCycle >= 1) {
     return 'Cycle pacing: max 1 new position entry per scan cycle';
   }
-  const minSameSideGapMs = 20 * 60_000;
+  const minSameSideGapMs = 60 * 60_000;
   const tooSoonSameSide = openPositions.some(
     (p) => p.side === side && nowMs - p.openedAt < minSameSideGapMs,
   );
   if (tooSoonSameSide) {
-    return `Correlation pacing: waiting 20m cooldown after recent ${side} entry`;
+    return `Correlation pacing: waiting 60m cooldown after recent ${side} entry`;
   }
-  const minAnySideGapMs = 12 * 60_000;
+  const minAnySideGapMs = 45 * 60_000;
   const tooSoonAnySide = openPositions.some(
     (p) => nowMs - p.openedAt < minAnySideGapMs,
   );
   if (tooSoonAnySide) {
-    return 'Whipsaw pacing: waiting 12m cooldown after recent position open';
+    return 'Whipsaw pacing: waiting 45m cooldown after recent position open';
   }
   const hasUnderPressure = openPositions.some(
     (p) =>
@@ -116,7 +169,8 @@ export function evaluateCorrelationPacing(
 }
 
 /**
- * Enforces portfolio circuit breakers, correlation caps, cooldowns, and ATR-based position sizing.
+ * Enforces portfolio circuit breakers, daily SL stops, correlation caps, cooldowns,
+ * and dynamic conviction leverage/sizing.
  */
 export function evaluateRisk({
   signal,
@@ -125,43 +179,54 @@ export function evaluateRisk({
   symbolFilter,
   recentClosedSymbolTimes,
   recentLossSymbolTimes,
+  dailySlLossCount,
+  maxDailySlLosses,
   riskConfig = DEFAULT_RISK_CONFIG,
   botState,
   nowMs = Date.now(),
 }: RiskEvaluationInput): RiskEvaluation {
-  const leverage = Math.min(riskConfig.defaultLeverage, symbolFilter.maxLeverage);
+  const maxAllowedLeverage = Math.min(riskConfig.defaultLeverage, symbolFilter.maxLeverage);
 
   if (botState.killSwitchActive || !botState.running) {
-    return reject('Bot is paused or kill switch is active', leverage);
+    return reject('Bot is paused or kill switch is active', maxAllowedLeverage);
   }
 
   if (signal.action === 'HOLD') {
-    return reject('Signal action is HOLD', leverage);
+    return reject('Signal action is HOLD', maxAllowedLeverage);
   }
 
   if (account.circuitBreakerTripped || account.dailyPnlPct <= -riskConfig.maxDailyLossPct) {
     return reject(
       `Daily loss circuit breaker reached (${account.dailyPnlPct.toFixed(2)}% <= -${riskConfig.maxDailyLossPct}%)`,
-      leverage,
+      maxAllowedLeverage,
+    );
+  }
+
+  const maxSlLosses = maxDailySlLosses ?? 2;
+  const slLossesToday = dailySlLossCount ?? 0;
+  if (slLossesToday >= maxSlLosses) {
+    return reject(
+      `Daily SL guard reached (${slLossesToday}/${maxSlLosses} losing SL exits today) — pausing new entries until next UTC day`,
+      maxAllowedLeverage,
     );
   }
 
   if (openPositions.length >= riskConfig.maxConcurrentPositions) {
     return reject(
       `Max concurrent positions reached (${openPositions.length}/${riskConfig.maxConcurrentPositions})`,
-      leverage,
+      maxAllowedLeverage,
     );
   }
 
   if (openPositions.some((p) => p.symbol === signal.symbol)) {
-    return reject(`Already holding an open position on ${signal.symbol}`, leverage);
+    return reject(`Already holding an open position on ${signal.symbol}`, maxAllowedLeverage);
   }
 
   const sameDirCount = openPositions.filter((p) => p.side === signal.action).length;
   if (sameDirCount >= riskConfig.maxSameDirectionPositions) {
     return reject(
       `Max same-direction exposure reached (${sameDirCount}/${riskConfig.maxSameDirectionPositions} ${signal.action})`,
-      leverage,
+      maxAllowedLeverage,
     );
   }
 
@@ -173,7 +238,7 @@ export function evaluateRisk({
       const mins = Math.ceil(remainingLossMs / 60_000);
       return reject(
         `${signal.symbol} in loss cooldown for ${mins}m after previous losing SL exit`,
-        leverage,
+        maxAllowedLeverage,
       );
     }
   }
@@ -187,7 +252,7 @@ export function evaluateRisk({
       const mins = Math.ceil(remainingGlobalMs / 60_000);
       return reject(
         `Market whipsaw cooldown: waiting ${mins}m after recent SL exit`,
-        leverage,
+        maxAllowedLeverage,
       );
     }
   }
@@ -198,17 +263,25 @@ export function evaluateRisk({
     const remainingMs = cooldownMs - (nowMs - lastClosed);
     if (remainingMs > 0) {
       const mins = Math.ceil(remainingMs / 60_000);
-      return reject(`${signal.symbol} in cooldown for ${mins}m after previous exit`, leverage);
+      return reject(
+        `${signal.symbol} in cooldown for ${mins}m after previous exit`,
+        maxAllowedLeverage,
+      );
     }
   }
 
   const entry = signal.entryPrice;
   const stopDist = Math.abs(entry - signal.stopLoss);
   if (entry <= 0 || stopDist <= 0) {
-    return reject('Invalid entry or stop-loss distance', leverage);
+    return reject('Invalid entry or stop-loss distance', maxAllowedLeverage);
   }
 
   const stopDistPct = stopDist / entry;
+  const { leverage, riskMultiplier: convictionMultiplier } = resolveDynamicLeverageAndRisk(
+    signal,
+    stopDistPct,
+    maxAllowedLeverage,
+  );
   const capitalCap =
     riskConfig.maxAccountCapitalUsdt && riskConfig.maxAccountCapitalUsdt > 0
       ? riskConfig.maxAccountCapitalUsdt
@@ -222,7 +295,6 @@ export function evaluateRisk({
     ? Math.min(Math.max(0, account.availableBalance), capitalCap)
     : Math.max(0, account.availableBalance);
 
-  const convictionMultiplier = computeConvictionRiskMultiplier(signal);
   const riskBudgetUsdt =
     effectiveEquity * (riskConfig.riskPerTradePct / 100) * convictionMultiplier;
   const desiredNotional = riskBudgetUsdt / stopDistPct;

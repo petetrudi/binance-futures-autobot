@@ -1,11 +1,11 @@
 import type { RiskConfig, StrategyConfig } from './types.js';
 
 export const DEFAULT_RISK_CONFIG: RiskConfig = {
-  defaultLeverage: 2,
-  riskPerTradePct: 0.75,
+  defaultLeverage: 10,
+  riskPerTradePct: 1.0,
   maxMarginPerTradePct: 10,
-  maxConcurrentPositions: 5,
-  maxSameDirectionPositions: 3,
+  maxConcurrentPositions: 2,
+  maxSameDirectionPositions: 2,
   maxDailyLossPct: 5,
   symbolCooldownMinutes: 90,
   takerFeePct: 0.05,
@@ -14,17 +14,17 @@ export const DEFAULT_RISK_CONFIG: RiskConfig = {
 };
 
 export const DEFAULT_STRATEGY_CONFIG: StrategyConfig = {
-  minVolume24hUsdt: 15_000_000,
-  scannerTopN: 20,
-  minConfidence: 70,
+  minVolume24hUsdt: 30_000_000,
+  scannerTopN: 15,
+  minConfidence: 75,
   minRiskReward: 1.8,
-  minAdx: 18,
+  minAdx: 22,
   stopLossAtrMultiplier: 1.8,
-  tp1RiskReward: 1.2,
-  tp2RiskReward: 2.0,
-  tp3RiskReward: 3.2,
-  tp1ClosePct: 40,
-  tp2ClosePct: 35,
+  tp1RiskReward: 1.0,
+  tp2RiskReward: 1.7,
+  tp3RiskReward: 2.6,
+  tp1ClosePct: 55,
+  tp2ClosePct: 25,
   trailingAtrMultiplier: 1.2,
   maxHoldHours: 12,
   scanIntervalSeconds: 60,

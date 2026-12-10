@@ -16,6 +16,7 @@ export interface DecisionInput {
   btcTrend1h?: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
   btcTrend15m?: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
   oiChangePct?: number | null;
+  quoteVolume24h?: number;
   strategyConfig?: StrategyConfig;
 }
 
@@ -31,6 +32,7 @@ export function evaluateSignal({
   btcTrend1h = 'NEUTRAL',
   btcTrend15m = 'NEUTRAL',
   oiChangePct = null,
+  quoteVolume24h,
   strategyConfig = DEFAULT_STRATEGY_CONFIG,
 }: DecisionInput): TradeSignal {
   const reasons = [...technical.reasons, ...newsContext.headlineSummaries.slice(0, 2)];
@@ -77,14 +79,8 @@ export function evaluateSignal({
   }
 
   const isSqueezeBreakout = technical.reasons.some((r) => r.includes('Bollinger Squeeze'));
-  const hasMeanReversionSetup = technical.reasons.some(
-    (r) => r.includes('mean-reversion') || r.includes('exhaustion'),
-  );
   const chop14 = technical.indicators15m.choppiness14 ?? 50;
-  const adxExempt =
-    isSqueezeBreakout ||
-    (technical.regime === 'RANGING' && hasMeanReversionSetup && chop14 <= 58);
-  if (technical.indicators15m.adx14 < strategyConfig.minAdx && !adxExempt) {
+  if (technical.indicators15m.adx14 < strategyConfig.minAdx && !isSqueezeBreakout) {
     vetoReasons.push(
       `ADX ${technical.indicators15m.adx14.toFixed(1)} below minimum ${strategyConfig.minAdx}`,
     );
@@ -226,29 +222,79 @@ export function evaluateSignal({
     }
   }
 
-  if (
-    rawSide !== null &&
-    technical.trend4h === 'NEUTRAL' &&
-    !isSqueezeBreakout &&
-    volRatio < 1.05
-  ) {
+  // High Win-Rate Sniper Gates: forbid 4H counter-trend trades, non-squeeze ranging noise,
+  // elevated choppiness (> 56), and thin volume (< 1.10x; 1.25x + aligned 1H when 4H is NEUTRAL).
+  if (rawSide === 'LONG' && technical.trend4h === 'BEARISH') {
+    vetoReasons.push('4H macro trend BEARISH blocks counter-trend LONG');
+  }
+  if (rawSide === 'SHORT' && technical.trend4h === 'BULLISH') {
+    vetoReasons.push('4H macro trend BULLISH blocks counter-trend SHORT');
+  }
+  if (rawSide !== null && technical.regime === 'RANGING') {
+    if (!isSqueezeBreakout) {
+      vetoReasons.push('Sniper mode blocks non-squeeze RANGING entries to protect win rate');
+    } else if (volRatio < 1.5) {
+      vetoReasons.push(
+        `Squeeze breakout in RANGING requires volume >= 1.5x (currently ${volRatio.toFixed(2)}x)`,
+      );
+    }
+  }
+  if (rawSide !== null && !isSqueezeBreakout && chop14 > 56) {
     vetoReasons.push(
-      `4H trend NEUTRAL requires volume >= 1.05x (currently ${volRatio.toFixed(2)}x) to confirm 15m/1H impulse`,
+      `Choppiness ${chop14.toFixed(1)} exceeds Sniper max 56 — market too choppy`,
     );
   }
+  if (rawSide !== null && !isSqueezeBreakout && volRatio < 1.1) {
+    vetoReasons.push(
+      `Volume ratio ${volRatio.toFixed(2)}x below Sniper minimum 1.10x`,
+    );
+  }
+  if (rawSide !== null && technical.trend4h === 'NEUTRAL' && !isSqueezeBreakout) {
+    const required1h = rawSide === 'LONG' ? 'BULLISH' : 'BEARISH';
+    if (technical.trend1h !== required1h || volRatio < 1.25) {
+      vetoReasons.push(
+        `4H trend NEUTRAL requires aligned 1H (${required1h}) and volume >= 1.25x (currently ${volRatio.toFixed(2)}x)`,
+      );
+    }
+  }
 
-  const effectiveMinConfidence =
-    technical.regime === 'RANGING' && !isSqueezeBreakout
-      ? Math.max(strategyConfig.minConfidence, 72)
-      : technical.trend4h === 'NEUTRAL'
-        ? Math.max(strategyConfig.minConfidence, 70)
-        : strategyConfig.minConfidence;
+  const effectiveMinConfidence = strategyConfig.minConfidence;
 
   if (confidence < effectiveMinConfidence) {
     vetoReasons.push(
       `Confidence ${confidence}% below threshold ${effectiveMinConfidence}%`,
     );
   }
+
+  const btcAligned =
+    technical.symbol === 'BTCUSDT' ||
+    (rawSide === 'LONG' && btcTrend1h !== 'BEARISH' && btcTrend15m !== 'BEARISH') ||
+    (rawSide === 'SHORT' && btcTrend1h !== 'BULLISH' && btcTrend15m !== 'BULLISH');
+  const fullMtfAligned =
+    (rawSide === 'LONG' &&
+      technical.trend4h === 'BULLISH' &&
+      technical.trend1h === 'BULLISH' &&
+      technical.trend15m === 'BULLISH') ||
+    (rawSide === 'SHORT' &&
+      technical.trend4h === 'BEARISH' &&
+      technical.trend1h === 'BEARISH' &&
+      technical.trend15m === 'BEARISH');
+  const convictionTier: 'TIER_S' | 'TIER_A' | 'TIER_B' =
+    fullMtfAligned &&
+    (technical.regime === 'STRONG_TREND_UP' || technical.regime === 'STRONG_TREND_DOWN') &&
+    confidence >= 85 &&
+    technical.indicators15m.adx14 >= 28 &&
+    chop14 <= 45 &&
+    volRatio >= 1.35 &&
+    btcAligned
+      ? 'TIER_S'
+      : fullMtfAligned &&
+          confidence >= 80 &&
+          technical.indicators15m.adx14 >= 25 &&
+          chop14 <= 50 &&
+          volRatio >= 1.2
+        ? 'TIER_A'
+        : 'TIER_B';
 
   let action: SignalAction = 'HOLD';
   if (rawSide !== null && vetoReasons.length === 0) {
@@ -264,6 +310,14 @@ export function evaluateSignal({
     newsScore: newsContext.newsScore,
     compositeScore,
     confidence,
+    convictionTier,
+    trend4h: technical.trend4h,
+    trend1h: technical.trend1h,
+    adx14: technical.indicators15m.adx14,
+    choppiness14: chop14,
+    volumeRatio: volRatio,
+    ...(quoteVolume24h !== undefined ? { quoteVolume24h } : {}),
+    btcAligned,
     entryPrice: plan.entryPrice,
     stopLoss: plan.stopLoss,
     takeProfit1: plan.takeProfit1,

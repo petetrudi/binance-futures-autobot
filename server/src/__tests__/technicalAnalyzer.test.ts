@@ -21,10 +21,11 @@ describe('Multi-timeframe technical analyzer', () => {
     expect(analysis.suggestedLongPlan.takeProfit2).toBeGreaterThan(analysis.suggestedLongPlan.takeProfit1);
     expect(analysis.suggestedLongPlan.takeProfit3).toBeGreaterThan(analysis.suggestedLongPlan.takeProfit2);
     const longRisk = analysis.suggestedLongPlan.entryPrice - analysis.suggestedLongPlan.stopLoss;
-    expect(analysis.suggestedLongPlan.takeProfit1 - analysis.suggestedLongPlan.entryPrice).toBeCloseTo(longRisk * 1.2, 4);
-    expect(analysis.suggestedLongPlan.takeProfit2 - analysis.suggestedLongPlan.entryPrice).toBeCloseTo(longRisk * 2.0, 4);
-    expect(analysis.suggestedLongPlan.takeProfit3 - analysis.suggestedLongPlan.entryPrice).toBeCloseTo(longRisk * 3.2, 4);
-    expect(analysis.suggestedLongPlan.riskRewardRatio).toBeCloseTo(3.2, 2);
+    expect(analysis.suggestedLongPlan.stopDistancePct).toBeLessThanOrEqual(0.042);
+    expect(analysis.suggestedLongPlan.takeProfit1 - analysis.suggestedLongPlan.entryPrice).toBeCloseTo(longRisk * 1.0, 4);
+    expect(analysis.suggestedLongPlan.takeProfit2 - analysis.suggestedLongPlan.entryPrice).toBeCloseTo(longRisk * 1.7, 4);
+    expect(analysis.suggestedLongPlan.takeProfit3 - analysis.suggestedLongPlan.entryPrice).toBeCloseTo(longRisk * 2.6, 4);
+    expect(analysis.suggestedLongPlan.riskRewardRatio).toBeCloseTo(2.6, 2);
     expect(analysis.reasons.length).toBeGreaterThan(0);
   });
 
@@ -64,6 +65,15 @@ describe('Multi-timeframe technical analyzer', () => {
     expect(analysis.trend1h).toBe('BEARISH');
     expect(analysis.regime).toBe('STRONG_TREND_DOWN');
     expect(analysis.technicalScore).toBeLessThanOrEqual(-62);
+
+    // Opposite 4H trend (4H BEARISH vs 1H BULLISH) must NOT be labeled STRONG_TREND_UP
+    const bull15m = makeTrendCandles(220, 100, 0.35, 0.003, 15 * 60_000);
+    const bull1h = makeTrendCandles(220, 100, 0.6, 0.003, 60 * 60_000);
+    const bear4h = makeTrendCandles(220, 400, -1.2, 0.002, 4 * 60 * 60_000);
+    const conflicting = analyzeMultiTimeframe('SOLUSDT', bull15m, bull1h, bear4h, 0.0);
+    expect(conflicting.trend4h).toBe('BEARISH');
+    expect(conflicting.trend1h).toBe('BULLISH');
+    expect(conflicting.regime).toBe('RANGING');
   });
 
   it('incorporates EMA 200 macro structure and flags sudden vertical spike chasing above EMA 9', () => {

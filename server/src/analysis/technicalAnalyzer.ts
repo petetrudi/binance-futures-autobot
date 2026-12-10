@@ -64,6 +64,8 @@ function classifyRegime(
   if (
     ind.adx14 >= 22 &&
     ind.plusDi > ind.minusDi &&
+    trend4h !== 'BEARISH' &&
+    trend1h !== 'BEARISH' &&
     (trend4h === 'BULLISH' || trend1h === 'BULLISH')
   ) {
     return 'STRONG_TREND_UP';
@@ -71,6 +73,8 @@ function classifyRegime(
   if (
     ind.adx14 >= 22 &&
     ind.minusDi > ind.plusDi &&
+    trend4h !== 'BULLISH' &&
+    trend1h !== 'BULLISH' &&
     (trend4h === 'BEARISH' || trend1h === 'BEARISH')
   ) {
     return 'STRONG_TREND_DOWN';
@@ -89,7 +93,7 @@ function buildTradePlan(
   const safeAtr = Math.max(atrVal, price * 0.007);
   const baseDistance = safeAtr * config.stopLossAtrMultiplier;
   const minDistance = price * 0.013;
-  const maxDistance = price * 0.055;
+  const maxDistance = price * 0.042;
 
   let stopLoss: number;
   if (side === 'LONG') {

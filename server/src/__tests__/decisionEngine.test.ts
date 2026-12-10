@@ -182,10 +182,10 @@ describe('Decision fusion engine', () => {
     expect(signal.action).toBe('SHORT');
   });
 
-  it('enforces ADX minimum, RANGING >=72% confidence, and 4H-neutral volume guards', () => {
+  it('enforces Sniper gates: 4H alignment, no non-squeeze RANGING, CHOP <= 56, volume >= 1.1x, and conviction tiers', () => {
     const base = makeTechnical();
 
-    // High technicalScore in non-squeeze ADX < 18 chop must STILL be vetoed
+    // 1. High technicalScore in non-squeeze ADX < minAdx chop must be vetoed
     const lowAdxBlocked = evaluateSignal({
       technical: makeTechnical({
         regime: 'STRONG_TREND_UP',
@@ -199,25 +199,64 @@ describe('Decision fusion engine', () => {
     expect(lowAdxBlocked.action).toBe('HOLD');
     expect(lowAdxBlocked.vetoReasons.some((r) => r.includes('ADX'))).toBe(true);
 
-    // RANGING regime non-squeeze requires >= 72% confidence (68% technical fails)
-    const weakRangeBlocked = evaluateSignal({
+    // 2. Non-squeeze RANGING is blocked completely in Sniper mode
+    const rangingBlocked = evaluateSignal({
       technical: makeTechnical({
         regime: 'RANGING',
-        technicalScore: 67, // 67 * 1.05 = 70% (< 72%)
+        technicalScore: 76,
       }),
       newsContext: makeNews({ newsScore: 0, dominantSentiment: 'NEUTRAL' }),
       btcChange1hPct: 0.2,
       strategyConfig: DEFAULT_STRATEGY_CONFIG,
     });
-    expect(weakRangeBlocked.action).toBe('HOLD');
-    expect(weakRangeBlocked.vetoReasons.some((r) => r.includes('threshold 72%'))).toBe(true);
+    expect(rangingBlocked.action).toBe('HOLD');
+    expect(rangingBlocked.vetoReasons.some((r) => r.includes('RANGING'))).toBe(true);
 
-    // 4H NEUTRAL requires volumeRatio >= 1.05x
+    // 3. Opposite 4H macro trend blocks counter-trend entries
+    const counter4hBlocked = evaluateSignal({
+      technical: makeTechnical({
+        trend4h: 'BEARISH',
+        trend1h: 'BULLISH',
+        technicalScore: 78,
+      }),
+      newsContext: makeNews({ newsScore: 0, dominantSentiment: 'NEUTRAL' }),
+      btcChange1hPct: 0.2,
+      strategyConfig: DEFAULT_STRATEGY_CONFIG,
+    });
+    expect(counter4hBlocked.action).toBe('HOLD');
+    expect(counter4hBlocked.vetoReasons.some((r) => r.includes('4H macro trend BEARISH'))).toBe(true);
+
+    // 4. Elevated choppiness (> 56) & thin volume (< 1.1x) are blocked
+    const choppyBlocked = evaluateSignal({
+      technical: makeTechnical({
+        technicalScore: 80,
+        indicators15m: { ...base.indicators15m, choppiness14: 59, volumeRatio: 1.4 },
+      }),
+      newsContext: makeNews({ newsScore: 0, dominantSentiment: 'NEUTRAL' }),
+      btcChange1hPct: 0.2,
+      strategyConfig: DEFAULT_STRATEGY_CONFIG,
+    });
+    expect(choppyBlocked.action).toBe('HOLD');
+    expect(choppyBlocked.vetoReasons.some((r) => r.includes('Choppiness'))).toBe(true);
+
+    const thinVolBlocked = evaluateSignal({
+      technical: makeTechnical({
+        technicalScore: 80,
+        indicators15m: { ...base.indicators15m, volumeRatio: 0.95 },
+      }),
+      newsContext: makeNews({ newsScore: 0, dominantSentiment: 'NEUTRAL' }),
+      btcChange1hPct: 0.2,
+      strategyConfig: DEFAULT_STRATEGY_CONFIG,
+    });
+    expect(thinVolBlocked.action).toBe('HOLD');
+    expect(thinVolBlocked.vetoReasons.some((r) => r.includes('Volume ratio'))).toBe(true);
+
+    // 5. 4H NEUTRAL requires volumeRatio >= 1.25x & aligned 1H
     const thinNeutral4hBlocked = evaluateSignal({
       technical: makeTechnical({
         trend4h: 'NEUTRAL',
         technicalScore: 76,
-        indicators15m: { ...base.indicators15m, volumeRatio: 0.92 },
+        indicators15m: { ...base.indicators15m, volumeRatio: 1.15 },
       }),
       newsContext: makeNews({ newsScore: 0, dominantSentiment: 'NEUTRAL' }),
       btcChange1hPct: 0.2,
@@ -225,6 +264,47 @@ describe('Decision fusion engine', () => {
     });
     expect(thinNeutral4hBlocked.action).toBe('HOLD');
     expect(thinNeutral4hBlocked.vetoReasons.some((r) => r.includes('4H trend NEUTRAL'))).toBe(true);
+
+    // 6. Conviction tier classification (TIER_S vs TIER_A vs TIER_B)
+    const tierS = evaluateSignal({
+      technical: makeTechnical({
+        technicalScore: 90,
+        indicators15m: { ...base.indicators15m, adx14: 30, choppiness14: 40, volumeRatio: 1.5 },
+      }),
+      newsContext: makeNews({ newsScore: 60, dominantSentiment: 'BULLISH' }),
+      btcChange1hPct: 0.4,
+      btcTrend1h: 'BULLISH',
+      btcTrend15m: 'BULLISH',
+      quoteVolume24h: 150_000_000,
+      strategyConfig: DEFAULT_STRATEGY_CONFIG,
+    });
+    expect(tierS.action).toBe('LONG');
+    expect(tierS.convictionTier).toBe('TIER_S');
+
+    const tierA = evaluateSignal({
+      technical: makeTechnical({
+        technicalScore: 78,
+        indicators15m: { ...base.indicators15m, adx14: 26, choppiness14: 48, volumeRatio: 1.25 },
+      }),
+      newsContext: makeNews({ newsScore: 0, dominantSentiment: 'NEUTRAL' }),
+      btcChange1hPct: 0.2,
+      strategyConfig: DEFAULT_STRATEGY_CONFIG,
+    });
+    expect(tierA.action).toBe('LONG');
+    expect(tierA.convictionTier).toBe('TIER_A');
+
+    const tierB = evaluateSignal({
+      technical: makeTechnical({
+        trend4h: 'NEUTRAL',
+        technicalScore: 74,
+        indicators15m: { ...base.indicators15m, adx14: 24, choppiness14: 52, volumeRatio: 1.3 },
+      }),
+      newsContext: makeNews({ newsScore: 0, dominantSentiment: 'NEUTRAL' }),
+      btcChange1hPct: 0.2,
+      strategyConfig: DEFAULT_STRATEGY_CONFIG,
+    });
+    expect(tierB.action).toBe('LONG');
+    expect(tierB.convictionTier).toBe('TIER_B');
   });
 
   it('blocks LONG into immediate overhead Resistance and SHORT into immediate Support unless breaking out on high volume', () => {
@@ -255,7 +335,7 @@ describe('Decision fusion engine', () => {
         indicators15m: {
           ...base.indicators15m,
           nearestSupport: 149.6,
-          volumeRatio: 1.05,
+          volumeRatio: 1.15,
         },
       }),
       newsContext: makeNews({ newsScore: -45, dominantSentiment: 'BEARISH' }),

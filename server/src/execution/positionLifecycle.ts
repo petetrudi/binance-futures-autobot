@@ -194,7 +194,7 @@ export function evaluatePositionTick(
     }
   }
 
-  // 4b. Pre-TP1 Risk Reduction: once price moves >= +0.85R, tighten SL to -0.45R
+  // 4b. Pre-TP1 Risk Reduction: once price moves >= +0.75R, tighten SL to -0.45R
   // instead of moving straight to entry (avoids choking normal 15m retests while cutting reversal losses by 55%)
   if (!position.tp1Hit && !position.trailingActive) {
     const initialRisk =
@@ -203,7 +203,7 @@ export function evaluatePositionTick(
     const favorableMove = isLong
       ? peakPrice - position.entryPrice
       : position.entryPrice - peakPrice;
-    if (initialRisk > 0 && favorableMove >= initialRisk * 0.85) {
+    if (initialRisk > 0 && favorableMove >= initialRisk * 0.75) {
       const candidateStepSl = isLong
         ? position.entryPrice - initialRisk * 0.45
         : position.entryPrice + initialRisk * 0.45;
@@ -219,7 +219,7 @@ export function evaluatePositionTick(
           newStopLoss: candidateStepSl,
           updatedPeakPrice: peakPrice,
           activateTrailing: false,
-          reason: `Risk reduction at +0.85R: SL tightened to -0.45R (${candidateStepSl.toFixed(4)})`,
+          reason: `Risk reduction at +0.75R: SL tightened to -0.45R (${candidateStepSl.toFixed(4)})`,
         };
       }
     }

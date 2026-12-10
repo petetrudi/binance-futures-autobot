@@ -167,6 +167,14 @@ export interface TradeSignal {
   newsScore: number;
   compositeScore: number;
   confidence: number; // 0 to 100
+  convictionTier?: 'TIER_S' | 'TIER_A' | 'TIER_B';
+  trend4h?: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
+  trend1h?: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
+  adx14?: number;
+  choppiness14?: number;
+  volumeRatio?: number;
+  quoteVolume24h?: number;
+  btcAligned?: boolean;
   entryPrice: number;
   stopLoss: number;
   takeProfit1: number;
