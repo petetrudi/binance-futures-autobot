@@ -199,14 +199,24 @@ describe('Polymarket Prediction Bot (Tahap 1)', () => {
       closedAt: null,
     });
 
-    // Mutate Polymarket state and reset it
+    // Mutate Polymarket state, add a watchlist item, and reset paper account
     db.savePmAccount(420, 500);
     db.insertPmLog('INFO', 'PM sample log');
+    db.addPmWatchItem({
+      marketId: 'pm-nvda',
+      slug: 'nvidia-nvda-q3',
+      question: 'Will NVIDIA CEO Jensen Huang announce...',
+      addedAt: now,
+    });
     db.resetPmPaperAccount(1000);
 
     expect(db.getPmAccount().balance).toBe(1000);
     expect(db.getPmAccount().initialBalance).toBe(1000);
     expect(db.getPmRecentLogs(10)).toHaveLength(0);
+    // Watchlist must survive paper account reset
+    expect(db.getPmWatchlist()).toHaveLength(1);
+    db.removePmWatchItem('pm-nvda');
+    expect(db.getPmWatchlist()).toHaveLength(0);
 
     // Binance data must remain 100% intact
     expect(db.getPaperAccount().balance).toBe(777);
@@ -214,7 +224,65 @@ describe('Polymarket Prediction Bot (Tahap 1)', () => {
     db.close();
   });
 
-  it('runs isolated PAPER scan-to-entry and TP/SL exit lifecycle cleanly via PolymarketOrchestrator', async () => {
+  it('detects EVENT_VOLATILITY orderflow breakout and overreaction spike fade for politics/tech markets', () => {
+    const now = Date.now();
+    const emptySpots = new Map<string, SpotMarketInfo>();
+
+    // 1. Orderflow breakout YES (+7pp in 1h with 2.8x bid depth dominance)
+    const breakoutHistory = [
+      ...Array.from({ length: 16 }, (_, i) => ({ t: now - (20 - i) * 900_000, p: 0.42 })),
+      { t: now - 3 * 900_000, p: 0.43 },
+      { t: now - 2 * 900_000, p: 0.46 },
+      { t: now - 900_000, p: 0.49 },
+      { t: now, p: 0.51 },
+    ];
+    const breakoutSignal = evaluatePolymarketOpportunity(
+      makeRawMarket({
+        marketId: 'pm-nvda-1',
+        question: 'Will Nvidia (Jensen Huang) launch Rubin chip before Q3?',
+        category: 'TECH',
+        yesPrice: 0.51,
+        noPrice: 0.49,
+        bestBid: 0.5,
+        bestAsk: 0.52,
+        spread: 0.02,
+      }),
+      emptySpots,
+      DEFAULT_POLYMARKET_CONFIG,
+      now,
+      { history: breakoutHistory, bidDepthUsdt: 28_000, askDepthUsdt: 10_000, watched: true },
+    );
+    expect(breakoutSignal.strategyType).toBe('EVENT_VOLATILITY');
+    expect(breakoutSignal.recommendedSide).toBe('YES');
+    expect(breakoutSignal.watched).toBe(true);
+    expect(breakoutSignal.edgePct).toBeGreaterThanOrEqual(8);
+
+    // 2. Overreaction spike fade NO (+15pp jump above 6h mean without bid support)
+    const spikeHistory = [
+      ...Array.from({ length: 20 }, (_, i) => ({ t: now - (21 - i) * 900_000, p: 0.34 })),
+      { t: now, p: 0.52 },
+    ];
+    const spikeFade = evaluatePolymarketOpportunity(
+      makeRawMarket({
+        marketId: 'pm-pol-1',
+        question: 'Will Congress pass tariff bill this week?',
+        category: 'POLITICS',
+        yesPrice: 0.52,
+        noPrice: 0.48,
+        bestBid: 0.51,
+        bestAsk: 0.53,
+        spread: 0.02,
+      }),
+      emptySpots,
+      DEFAULT_POLYMARKET_CONFIG,
+      now,
+      { history: spikeHistory, bidDepthUsdt: 8_000, askDepthUsdt: 12_000 },
+    );
+    expect(spikeFade.strategyType).toBe('EVENT_VOLATILITY');
+    expect(spikeFade.recommendedSide).toBe('NO');
+  });
+
+  it('runs isolated PAPER scan-to-entry, manual entry, geo-check, and per-strategy stats via PolymarketOrchestrator', async () => {
     const db = new BotDatabase(':memory:');
     const tickers: MarketTicker[] = [
       {
@@ -242,6 +310,15 @@ describe('Polymarket Prediction Bot (Tahap 1)', () => {
       yesPrice: 0.5,
       endDate: new Date(Date.now() + 48 * 3_600_000).toISOString(),
     });
+    const manualPolMarket = makeRawMarket({
+      marketId: 'pm-pol-man',
+      slug: 'jensen-huang-keynote',
+      question: 'Will Jensen Huang announce new AI cluster?',
+      category: 'TECH',
+      bestBid: 0.4,
+      bestAsk: 0.42,
+      yesPrice: 0.41,
+    });
     const fetchOrderBookMock = vi
       .fn()
       .mockResolvedValueOnce({
@@ -257,11 +334,27 @@ describe('Polymarket Prediction Bot (Tahap 1)', () => {
         spread: 0.01,
         bidDepthUsdt: 10_000,
         askDepthUsdt: 10_000,
+      })
+      .mockResolvedValueOnce({
+        bestBid: 0.4,
+        bestAsk: 0.42,
+        spread: 0.02,
+        bidDepthUsdt: 5_000,
+        askDepthUsdt: 5_000,
       });
 
     const mockClient = {
       fetchActiveMarkets: vi.fn().mockResolvedValue([rawMarket]),
       fetchOrderBook: fetchOrderBookMock,
+      fetchPriceHistory: vi.fn().mockResolvedValue([]),
+      fetchMarketById: vi.fn().mockResolvedValue(manualPolMarket),
+      checkGeoBlock: vi.fn().mockResolvedValue({
+        checkedAt: Date.now(),
+        blocked: false,
+        ip: '43.159.48.50',
+        country: 'SG',
+        region: 'SG',
+      }),
     } as unknown as PolymarketClient;
 
     const pm = new PolymarketOrchestrator(db, mockStream as never, mockClient);
@@ -278,6 +371,21 @@ describe('Polymarket Prediction Bot (Tahap 1)', () => {
     expect(afterTp.account.realizedPnl).toBeGreaterThan(4);
     expect(afterTp.account.winRatePct).toBe(100);
     expect(afterTp.trades.some((t) => t.action === 'CLOSE_TP')).toBe(true);
+    const cryptoStat = afterTp.strategyStats.find(
+      (s) => s.strategyType === 'CRYPTO_PRICE_MODEL',
+    );
+    expect(cryptoStat?.winCount).toBe(1);
+    expect(cryptoStat?.realizedPnl).toBeGreaterThan(4);
+
+    // Manual PAPER buy + geo check
+    const afterManual = await pm.manualOpenPaperPosition('pm-pol-man', 'NO', 25);
+    expect(afterManual.positions).toHaveLength(1);
+    expect(afterManual.positions[0]?.strategyType).toBe('MANUAL');
+    expect(afterManual.positions[0]?.outcome).toBe('NO');
+
+    const afterGeo = await pm.checkGeoStatus();
+    expect(afterGeo.geoStatus?.blocked).toBe(false);
+    expect(afterGeo.geoStatus?.country).toBe('SG');
 
     db.close();
   });

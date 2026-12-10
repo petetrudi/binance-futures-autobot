@@ -318,6 +318,8 @@ export interface AccountSummary {
   totalTrades: number;
   winRatePct: number;
   profitFactor: number;
+  dailySlLossCount?: number;
+  maxDailySlLosses?: number;
 }
 
 export interface BacktestRequest {
@@ -466,7 +468,19 @@ export interface DashboardSnapshot {
   settings: SettingsView;
 }
 
-export type PolymarketStrategyType = 'CRYPTO_PRICE_MODEL' | 'ARBITRAGE_PAIR' | 'MARKET_WATCH';
+export type PolymarketStrategyType =
+  | 'CRYPTO_PRICE_MODEL'
+  | 'EVENT_VOLATILITY'
+  | 'ARBITRAGE_PAIR'
+  | 'MANUAL'
+  | 'MARKET_WATCH';
+
+export type PolymarketMarketCategory =
+  | 'CRYPTO'
+  | 'POLITICS'
+  | 'TECH'
+  | 'ECONOMY'
+  | 'GENERAL';
 
 export type PolymarketOutcomeSide = 'YES' | 'NO' | 'BOTH';
 
@@ -488,7 +502,7 @@ export interface PolymarketMarket {
   conditionId: string;
   slug: string;
   question: string;
-  category: 'CRYPTO' | 'GENERAL';
+  category: PolymarketMarketCategory;
   endDate: string | null;
   yesTokenId: string;
   noTokenId: string;
@@ -505,6 +519,11 @@ export interface PolymarketMarket {
   direction?: 'ABOVE' | 'BELOW' | 'REACH' | 'DIP';
   spotPrice?: number;
   fairYesProb?: number;
+  priceChange1hPct?: number;
+  priceChange24hPct?: number;
+  range24hPct?: number;
+  bidAskImbalance?: number;
+  watched?: boolean;
   edgePct: number;
   recommendedSide: PolymarketOutcomeSide | 'HOLD';
   strategyType: PolymarketStrategyType;
@@ -588,6 +607,31 @@ export interface PolymarketAccountSummary {
   openPositionsCount: number;
 }
 
+export interface PolymarketWatchItem {
+  marketId: string;
+  slug: string;
+  question: string;
+  addedAt: number;
+}
+
+export interface PolymarketStrategyStats {
+  strategyType: PolymarketStrategyType;
+  totalTrades: number;
+  winCount: number;
+  lossCount: number;
+  winRatePct: number;
+  realizedPnl: number;
+}
+
+export interface PolymarketGeoStatus {
+  checkedAt: number;
+  blocked: boolean;
+  ip?: string;
+  country?: string;
+  region?: string;
+  error?: string;
+}
+
 export interface PolymarketSnapshot {
   running: boolean;
   scanning: boolean;
@@ -600,6 +644,9 @@ export interface PolymarketSnapshot {
   closedPositions: PolymarketPosition[];
   trades: PolymarketTrade[];
   logs: PolymarketLog[];
+  watchlist: PolymarketWatchItem[];
+  strategyStats: PolymarketStrategyStats[];
+  geoStatus: PolymarketGeoStatus | null;
 }
 
 export type WsMessage =

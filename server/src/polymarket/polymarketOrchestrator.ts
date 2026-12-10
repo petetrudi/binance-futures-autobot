@@ -2,10 +2,13 @@ import { randomUUID } from 'node:crypto';
 import type {
   PolymarketAccountSummary,
   PolymarketConfig,
+  PolymarketGeoStatus,
   PolymarketMarket,
   PolymarketOutcomeSide,
   PolymarketPosition,
   PolymarketSnapshot,
+  PolymarketStrategyStats,
+  PolymarketStrategyType,
   PolymarketTradeAction,
 } from '@bot/shared';
 import type { BotDatabase } from '../db/database.js';
@@ -19,6 +22,12 @@ import { PolymarketClient } from './polymarketClient.js';
 const SIM_SLIPPAGE_RATE = 0.002;
 const SIM_FEE_RATE = 0.001;
 const REENTRY_COOLDOWN_MS = 60 * 60_000;
+const TRACKED_STRATEGIES: PolymarketStrategyType[] = [
+  'CRYPTO_PRICE_MODEL',
+  'EVENT_VOLATILITY',
+  'ARBITRAGE_PAIR',
+  'MANUAL',
+];
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
@@ -37,6 +46,7 @@ export class PolymarketOrchestrator {
   private lastScanAt: number | null = null;
   private lastError: string | null = null;
   private latestMarkets: PolymarketMarket[] = [];
+  private geoStatus: PolymarketGeoStatus | null = null;
 
   private scanTimer: NodeJS.Timeout | null = null;
   private monitorTimer: NodeJS.Timeout | null = null;
@@ -52,7 +62,10 @@ export class PolymarketOrchestrator {
   }
 
   async startEngine(): Promise<void> {
-    this.db.insertPmLog('INFO', 'Polymarket PAPER engine initialized (live Gamma + CLOB data)');
+    this.db.insertPmLog(
+      'INFO',
+      'Polymarket PAPER engine initialized (Crypto + Politics/Tech/Economy live data)',
+    );
     this.scheduleTimers();
     void this.runScanCycle();
   }
@@ -134,6 +147,43 @@ export class PolymarketOrchestrator {
     return this.getSnapshot();
   }
 
+  addWatchlistItem(marketId: string, slug: string, question: string): PolymarketSnapshot {
+    const cleanId = marketId.trim();
+    if (!cleanId) throw new Error('Market ID required for watchlist');
+    this.db.addPmWatchItem({
+      marketId: cleanId,
+      slug: slug.trim() || cleanId,
+      question: question.trim() || cleanId,
+      addedAt: Date.now(),
+    });
+    this.latestMarkets = this.latestMarkets.map((m) =>
+      m.marketId === cleanId ? { ...m, watched: true } : m,
+    );
+    this.db.insertPmLog('INFO', `Added to watchlist: "${question.slice(0, 55)}"`);
+    return this.getSnapshot();
+  }
+
+  removeWatchlistItem(marketId: string): PolymarketSnapshot {
+    this.db.removePmWatchItem(marketId.trim());
+    this.latestMarkets = this.latestMarkets.map((m) =>
+      m.marketId === marketId.trim() ? { ...m, watched: false } : m,
+    );
+    this.db.insertPmLog('INFO', `Removed market ${marketId} from watchlist`);
+    return this.getSnapshot();
+  }
+
+  async checkGeoStatus(): Promise<PolymarketSnapshot> {
+    this.geoStatus = await this.client.checkGeoBlock();
+    const loc = [this.geoStatus.country, this.geoStatus.region].filter(Boolean).join('/');
+    this.db.insertPmLog(
+      this.geoStatus.blocked ? 'WARN' : 'INFO',
+      this.geoStatus.error
+        ? `Geo check failed: ${this.geoStatus.error}`
+        : `VPS geo check: ${this.geoStatus.blocked ? 'BLOCKED' : 'READY'} (${loc || 'unknown'}${this.geoStatus.ip ? `, ${this.geoStatus.ip}` : ''})`,
+    );
+    return this.getSnapshot();
+  }
+
   private getBinanceSpotMap(): Map<string, SpotMarketInfo> {
     const spotMap = new Map<string, SpotMarketInfo>();
     for (const ticker of this.marketStream.getAllTickers()) {
@@ -153,49 +203,101 @@ export class PolymarketOrchestrator {
     try {
       const config = this.db.getPmConfig();
       const rawMarkets = await this.client.fetchActiveMarkets();
+      const watchlist = this.db.getPmWatchlist();
+      const watchedIds = new Set(watchlist.map((w) => w.marketId));
+
+      // Hydrate watched markets that weren't in top liquidity feeds
+      const existingIds = new Set(rawMarkets.map((m) => m.marketId));
+      const missingWatched = watchlist.filter((w) => !existingIds.has(w.marketId)).slice(0, 8);
+      if (missingWatched.length > 0) {
+        const fetched = await Promise.all(
+          missingWatched.map((w) => this.client.fetchMarketById(w.marketId)),
+        );
+        for (const item of fetched) {
+          if (item && !existingIds.has(item.marketId)) {
+            rawMarkets.push(item);
+            existingIds.add(item.marketId);
+          }
+        }
+      }
+
+      const rawById = new Map(rawMarkets.map((r) => [r.marketId, r]));
       const spotMap = this.getBinanceSpotMap();
 
       const evaluated = rawMarkets.map((raw) =>
-        evaluatePolymarketOpportunity(raw, spotMap, config, now),
+        evaluatePolymarketOpportunity(raw, spotMap, config, now, {
+          watched: watchedIds.has(raw.marketId),
+        }),
       );
 
-      // Sort actionable first, then by absolute edge & 24h volume
+      // Enrich top actionable markets + volatile/watched event candidates with live CLOB /book + /prices-history
+      const enrichIds = new Set<string>();
+      for (const m of evaluated) {
+        if (m.recommendedSide !== 'HOLD') enrichIds.add(m.marketId);
+        if (enrichIds.size >= 5) break;
+      }
+      for (const m of evaluated) {
+        if (enrichIds.size >= 10) break;
+        const isWatched = watchedIds.has(m.marketId);
+        const midRange = m.yesPrice >= 0.12 && m.yesPrice <= 0.88;
+        if (
+          isWatched ||
+          (m.strategyType === 'MARKET_WATCH' && midRange && m.liquidity >= config.minLiquidityUsdt)
+        ) {
+          enrichIds.add(m.marketId);
+        }
+      }
+
+      await Promise.all(
+        Array.from(enrichIds).map(async (marketId) => {
+          const rawMatch = rawById.get(marketId);
+          if (!rawMatch) return;
+          const [book, history] = await Promise.all([
+            this.client.fetchOrderBook(rawMatch.yesTokenId),
+            this.client.fetchPriceHistory(rawMatch.yesTokenId),
+          ]);
+          const updatedRaw =
+            book && book.bestAsk > 0
+              ? {
+                  ...rawMatch,
+                  bestBid: book.bestBid > 0 ? book.bestBid : rawMatch.bestBid,
+                  bestAsk: book.bestAsk,
+                  spread: book.spread,
+                }
+              : rawMatch;
+          const reEvaluated = evaluatePolymarketOpportunity(
+            updatedRaw,
+            spotMap,
+            config,
+            Date.now(),
+            {
+              history,
+              bidDepthUsdt: book?.bidDepthUsdt,
+              askDepthUsdt: book?.askDepthUsdt,
+              watched: watchedIds.has(marketId),
+            },
+          );
+          const idx = evaluated.findIndex((m) => m.marketId === marketId);
+          if (idx !== -1) evaluated[idx] = reEvaluated;
+        }),
+      );
+
+      // Sort watched & actionable first, then by absolute edge & 24h volume
       evaluated.sort((a, b) => {
-        const aAct = a.recommendedSide !== 'HOLD' ? 1 : 0;
-        const bAct = b.recommendedSide !== 'HOLD' ? 1 : 0;
+        const aAct = a.recommendedSide !== 'HOLD' ? 2 : a.watched ? 1 : 0;
+        const bAct = b.recommendedSide !== 'HOLD' ? 2 : b.watched ? 1 : 0;
         if (aAct !== bAct) return bAct - aAct;
         const edgeDiff = Math.abs(b.edgePct) - Math.abs(a.edgePct);
         if (Math.abs(edgeDiff) > 0.1) return edgeDiff;
         return b.volume24hr - a.volume24hr;
       });
 
-      // Confirm live CLOB orderbooks for top actionable candidates
-      const topActionable = evaluated.filter((m) => m.recommendedSide !== 'HOLD').slice(0, 6);
-      for (const candidate of topActionable) {
-        const rawMatch = rawMarkets.find((r) => r.marketId === candidate.marketId);
-        if (!rawMatch) continue;
-        const book = await this.client.fetchOrderBook(rawMatch.yesTokenId);
-        if (book && book.bestAsk > 0) {
-          const updatedRaw = {
-            ...rawMatch,
-            bestBid: book.bestBid > 0 ? book.bestBid : rawMatch.bestBid,
-            bestAsk: book.bestAsk,
-            spread: book.spread,
-          };
-          const reEvaluated = evaluatePolymarketOpportunity(updatedRaw, spotMap, config, Date.now());
-          const idx = evaluated.findIndex((m) => m.marketId === candidate.marketId);
-          if (idx !== -1) evaluated[idx] = reEvaluated;
-        }
-      }
-
       this.latestMarkets = evaluated;
       this.lastScanAt = Date.now();
       this.lastError = null;
 
-      // Mark open positions with fresh market prices from this scan
       this.markPositionsFromMarkets(evaluated);
 
-      // Autonomous PAPER entry evaluation
       if (this.running && config.autoTradeEnabled) {
         await this.executeSignals(evaluated, config);
       }
@@ -206,6 +308,102 @@ export class PolymarketOrchestrator {
     } finally {
       this.scanning = false;
     }
+    return this.getSnapshot();
+  }
+
+  async searchLiveMarkets(query: string): Promise<PolymarketMarket[]> {
+    const config = this.db.getPmConfig();
+    const rawResults = await this.client.searchMarkets(query);
+    const spotMap = this.getBinanceSpotMap();
+    const watchedIds = new Set(this.db.getPmWatchlist().map((w) => w.marketId));
+    const now = Date.now();
+
+    const evaluated = rawResults.map((raw) =>
+      evaluatePolymarketOpportunity(raw, spotMap, config, now, {
+        watched: watchedIds.has(raw.marketId),
+      }),
+    );
+
+    // Enrich top 4 search results with live CLOB orderbook & history for immediate volatility insight
+    await Promise.all(
+      rawResults.slice(0, 4).map(async (raw, idx) => {
+        const [book, history] = await Promise.all([
+          this.client.fetchOrderBook(raw.yesTokenId),
+          this.client.fetchPriceHistory(raw.yesTokenId),
+        ]);
+        const updatedRaw =
+          book && book.bestAsk > 0
+            ? {
+                ...raw,
+                bestBid: book.bestBid > 0 ? book.bestBid : raw.bestBid,
+                bestAsk: book.bestAsk,
+                spread: book.spread,
+              }
+            : raw;
+        evaluated[idx] = evaluatePolymarketOpportunity(
+          updatedRaw,
+          spotMap,
+          config,
+          Date.now(),
+          {
+            history,
+            bidDepthUsdt: book?.bidDepthUsdt,
+            askDepthUsdt: book?.askDepthUsdt,
+            watched: watchedIds.has(raw.marketId),
+          },
+        );
+      }),
+    );
+
+    return evaluated;
+  }
+
+  async manualOpenPaperPosition(
+    marketId: string,
+    outcome: 'YES' | 'NO',
+    amountUsdt?: number,
+  ): Promise<PolymarketSnapshot> {
+    const config = this.db.getPmConfig();
+    const spotMap = this.getBinanceSpotMap();
+    let market = this.latestMarkets.find((m) => m.marketId === marketId);
+    if (!market) {
+      const raw = await this.client.fetchMarketById(marketId);
+      if (!raw) throw new Error('Polymarket market not found or closed');
+      market = evaluatePolymarketOpportunity(raw, spotMap, config, Date.now());
+    }
+
+    const openPositions = this.db.getPmOpenPositions();
+    if (openPositions.some((p) => p.marketId === market.marketId)) {
+      throw new Error('Already holding an open PAPER position in this market');
+    }
+
+    const book = await this.client.fetchOrderBook(market.yesTokenId);
+    const yesAsk = book && book.bestAsk > 0 ? book.bestAsk : market.bestAsk;
+    const yesBid = book && book.bestBid > 0 ? book.bestBid : market.bestBid;
+    const rawEntry =
+      outcome === 'YES'
+        ? clamp(yesAsk, 0.01, 0.99)
+        : clamp(yesBid > 0 ? 1 - yesBid : market.noPrice, 0.01, 0.99);
+
+    const account = this.db.getPmAccount();
+    const totalEquity = this.computeEquity(account.balance, openPositions);
+    const defaultAlloc = totalEquity * (config.maxAllocationPerTradePct / 100);
+    const requested = amountUsdt !== undefined && Number.isFinite(amountUsdt) ? amountUsdt : defaultAlloc;
+    const maxAffordable = account.balance / (1 + SIM_FEE_RATE);
+    const allocUsdt = Math.min(Math.max(2, requested), maxAffordable);
+    if (allocUsdt < 2 || account.balance < 2.01) {
+      throw new Error('Insufficient Polymarket PAPER cash balance');
+    }
+
+    this.createPaperPosition(
+      { ...market, bestBid: yesBid, bestAsk: yesAsk },
+      outcome,
+      'MANUAL',
+      rawEntry,
+      allocUsdt,
+      config,
+      Date.now(),
+    );
     return this.getSnapshot();
   }
 
@@ -249,78 +447,112 @@ export class PolymarketOrchestrator {
             ? signal.bestAsk
             : clamp(1 - signal.bestBid, 0.01, 0.99);
 
-      const entryPrice = clamp(rawEntry * (1 + SIM_SLIPPAGE_RATE), 0.01, 0.99);
-      const shares = allocUsdt / entryPrice;
-      const feeUsdt = allocUsdt * SIM_FEE_RATE;
-      const totalCost = allocUsdt + feeUsdt;
-      if (totalCost > account.balance || shares <= 0) {
-        continue;
-      }
-
-      const tokenId = outcome === 'NO' ? signal.noTokenId : signal.yesTokenId;
-      const takeProfitPrice =
-        outcome === 'BOTH'
-          ? 0.99
-          : clamp(entryPrice * (1 + config.takeProfitPct / 100), entryPrice + 0.02, 0.98);
-      const stopLossPrice =
-        outcome === 'BOTH'
-          ? 0
-          : clamp(entryPrice * (1 - config.stopLossPct / 100), 0.02, Math.max(0.02, entryPrice - 0.02));
-
-      const posId = randomUUID();
-      const pos: PolymarketPosition = {
-        id: posId,
-        marketId: signal.marketId,
-        slug: signal.slug,
-        question: signal.question,
+      const created = this.createPaperPosition(
+        signal,
         outcome,
-        tokenId,
-        status: 'OPEN',
-        strategyType: signal.strategyType,
-        entryPrice,
-        markPrice: entryPrice,
-        shares,
-        costUsdt: allocUsdt,
-        currentValueUsdt: allocUsdt,
-        unrealizedPnl: -feeUsdt,
-        realizedPnl: -feeUsdt,
-        feesPaid: feeUsdt,
-        takeProfitPrice,
-        stopLossPrice,
-        edgeAtEntryPct: signal.edgePct,
-        confidence: signal.confidence,
-        reasons: signal.reasons,
-        closeReason: null,
-        endDate: signal.endDate,
-        openedAt: now,
-        closedAt: null,
-      };
-
-      this.db.savePmAccount(account.balance - totalCost);
-      this.db.upsertPmPosition(pos);
-      this.db.insertPmTrade({
-        id: randomUUID(),
-        positionId: posId,
-        marketId: signal.marketId,
-        question: signal.question,
-        outcome,
-        action: 'OPEN',
-        price: entryPrice,
-        shares,
-        notionalUsdt: allocUsdt,
-        feeUsdt,
-        realizedPnl: -feeUsdt,
-        reason: `${signal.strategyType} (edge +${signal.edgePct.toFixed(1)}%)`,
-        createdAt: now,
-      });
-      this.db.insertPmSignal(randomUUID(), signal, true, now);
-      this.db.insertPmLog(
-        'SUCCESS',
-        `Opened PAPER ${outcome} on "${signal.question.slice(0, 60)}" @ $${entryPrice.toFixed(3)} ($${allocUsdt.toFixed(2)}, edge +${signal.edgePct.toFixed(1)}%)`,
+        signal.strategyType,
+        rawEntry,
+        allocUsdt,
+        config,
+        now,
       );
-      // Max 1 new position per scan cycle to avoid rapid over-allocation
+      if (!created) continue;
+      this.db.insertPmSignal(randomUUID(), signal, true, now);
+      // Max 1 automated entry per scan cycle
       break;
     }
+  }
+
+  private createPaperPosition(
+    market: PolymarketMarket,
+    outcome: PolymarketOutcomeSide,
+    strategyType: PolymarketStrategyType,
+    rawEntry: number,
+    allocUsdt: number,
+    config: PolymarketConfig,
+    now: number,
+  ): boolean {
+    const account = this.db.getPmAccount();
+    const entryPrice = clamp(rawEntry * (1 + SIM_SLIPPAGE_RATE), 0.01, 0.99);
+    const shares = allocUsdt / entryPrice;
+    const feeUsdt = allocUsdt * SIM_FEE_RATE;
+    const totalCost = allocUsdt + feeUsdt;
+    if (totalCost > account.balance || shares <= 0) {
+      return false;
+    }
+
+    const tokenId = outcome === 'NO' ? market.noTokenId : market.yesTokenId;
+    const takeProfitPrice =
+      outcome === 'BOTH'
+        ? 0.99
+        : clamp(entryPrice * (1 + config.takeProfitPct / 100), entryPrice + 0.02, 0.98);
+    const stopLossPrice =
+      outcome === 'BOTH'
+        ? 0
+        : clamp(
+            entryPrice * (1 - config.stopLossPct / 100),
+            0.02,
+            Math.max(0.02, entryPrice - 0.02),
+          );
+
+    const posId = randomUUID();
+    const pos: PolymarketPosition = {
+      id: posId,
+      marketId: market.marketId,
+      slug: market.slug,
+      question: market.question,
+      outcome,
+      tokenId,
+      status: 'OPEN',
+      strategyType,
+      entryPrice,
+      markPrice: entryPrice,
+      shares,
+      costUsdt: allocUsdt,
+      currentValueUsdt: allocUsdt,
+      unrealizedPnl: -feeUsdt,
+      realizedPnl: -feeUsdt,
+      feesPaid: feeUsdt,
+      takeProfitPrice,
+      stopLossPrice,
+      edgeAtEntryPct: market.edgePct,
+      confidence: market.confidence,
+      reasons:
+        strategyType === 'MANUAL'
+          ? [`Manual PAPER ${outcome} order`]
+          : market.reasons,
+      closeReason: null,
+      endDate: market.endDate,
+      openedAt: now,
+      closedAt: null,
+    };
+
+    this.db.savePmAccount(account.balance - totalCost);
+    this.db.upsertPmPosition(pos);
+    this.db.insertPmTrade({
+      id: randomUUID(),
+      positionId: posId,
+      marketId: market.marketId,
+      question: market.question,
+      outcome,
+      action: 'OPEN',
+      price: entryPrice,
+      shares,
+      notionalUsdt: allocUsdt,
+      feeUsdt,
+      realizedPnl: -feeUsdt,
+      reason:
+        strategyType === 'MANUAL'
+          ? `Manual PAPER ${outcome}`
+          : `${strategyType} (edge +${market.edgePct.toFixed(1)}%)`,
+      createdAt: now,
+    });
+    this.db.insertPmLog(
+      'SUCCESS',
+      `Opened PAPER ${outcome} [${strategyType}] "${market.question.slice(0, 52)}" @ $${entryPrice.toFixed(3)} ($${allocUsdt.toFixed(2)})`,
+      now,
+    );
+    return true;
   }
 
   private markPositionsFromMarkets(markets: PolymarketMarket[]): void {
@@ -488,13 +720,33 @@ export class PolymarketOrchestrator {
     return cashBalance + positionsValue;
   }
 
+  private computeStrategyStats(closedPositions: PolymarketPosition[]): PolymarketStrategyStats[] {
+    return TRACKED_STRATEGIES.map((strategyType) => {
+      const subset = closedPositions.filter((p) => p.strategyType === strategyType);
+      const winCount = subset.filter((p) => p.realizedPnl > 0).length;
+      const totalTrades = subset.length;
+      const lossCount = totalTrades - winCount;
+      const realizedPnl = subset.reduce((sum, p) => sum + p.realizedPnl, 0);
+      const winRatePct = totalTrades > 0 ? (winCount / totalTrades) * 100 : 0;
+      return {
+        strategyType,
+        totalTrades,
+        winCount,
+        lossCount,
+        winRatePct,
+        realizedPnl,
+      };
+    });
+  }
+
   getSnapshot(): PolymarketSnapshot {
     const accountRow = this.db.getPmAccount();
     const config = this.db.getPmConfig();
     const positions = this.db.getPmOpenPositions();
-    const closedPositions = this.db.getPmClosedPositions(100);
+    const closedPositions = this.db.getPmClosedPositions(200);
     const trades = this.db.getPmRecentTrades(100);
     const logs = this.db.getPmRecentLogs(50);
+    const watchlist = this.db.getPmWatchlist();
 
     const positionsValue = positions.reduce((s, p) => s + p.currentValueUsdt, 0);
     const unrealizedPnl = positions.reduce((s, p) => s + p.unrealizedPnl, 0);
@@ -534,9 +786,12 @@ export class PolymarketOrchestrator {
       config,
       markets: this.latestMarkets,
       positions,
-      closedPositions,
+      closedPositions: closedPositions.slice(0, 100),
       trades,
       logs,
+      watchlist,
+      strategyStats: this.computeStrategyStats(closedPositions),
+      geoStatus: this.geoStatus,
     };
   }
 }

@@ -15,6 +15,7 @@ import {
   type PolymarketStrategyType,
   type PolymarketTrade,
   type PolymarketTradeAction,
+  type PolymarketWatchItem,
   type Position,
   type RiskConfig,
   type StrategyConfig,
@@ -277,6 +278,13 @@ export class BotDatabase {
       );
 
       CREATE INDEX IF NOT EXISTS idx_pm_logs_time ON pm_logs (created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS pm_watchlist (
+        market_id TEXT PRIMARY KEY,
+        slug TEXT NOT NULL,
+        question TEXT NOT NULL,
+        added_at INTEGER NOT NULL
+      );
     `);
 
     this.migrateColumns();
@@ -1589,6 +1597,34 @@ export class BotDatabase {
       message: String(r.message),
       createdAt: Number(r.created_at),
     }));
+  }
+
+  getPmWatchlist(): PolymarketWatchItem[] {
+    const rows = this.db
+      .prepare('SELECT market_id, slug, question, added_at FROM pm_watchlist ORDER BY added_at DESC')
+      .all() as Array<{ market_id: string; slug: string; question: string; added_at: number }>;
+    return rows.map((r) => ({
+      marketId: String(r.market_id),
+      slug: String(r.slug),
+      question: String(r.question),
+      addedAt: Number(r.added_at),
+    }));
+  }
+
+  addPmWatchItem(item: PolymarketWatchItem): void {
+    this.db
+      .prepare(
+        `INSERT INTO pm_watchlist (market_id, slug, question, added_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(market_id) DO UPDATE SET
+           slug = excluded.slug,
+           question = excluded.question`,
+      )
+      .run(item.marketId, item.slug, item.question, item.addedAt);
+  }
+
+  removePmWatchItem(marketId: string): void {
+    this.db.prepare('DELETE FROM pm_watchlist WHERE market_id = ?').run(marketId);
   }
 
   close(): void {

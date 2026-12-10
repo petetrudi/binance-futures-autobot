@@ -337,6 +337,75 @@ export function createApiRouter(
         });
       }
     });
+
+    router.get('/polymarket/search', async (req: Request, res: Response) => {
+      try {
+        const query = String(req.query.q ?? '').trim();
+        if (!query) {
+          res.json({ markets: [] });
+          return;
+        }
+        const markets = await polymarket.searchLiveMarkets(query);
+        res.json({ markets });
+      } catch (err) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Polymarket search failed',
+        });
+      }
+    });
+
+    router.post('/polymarket/watchlist', (req: Request, res: Response) => {
+      try {
+        const marketId = String(req.body?.marketId ?? '');
+        const slug = String(req.body?.slug ?? '');
+        const question = String(req.body?.question ?? '');
+        const snapshot = polymarket.addWatchlistItem(marketId, slug, question);
+        res.json(snapshot);
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Failed to update Polymarket watchlist',
+        });
+      }
+    });
+
+    router.delete('/polymarket/watchlist/:marketId', (req: Request, res: Response) => {
+      const snapshot = polymarket.removeWatchlistItem(String(req.params.marketId ?? ''));
+      res.json(snapshot);
+    });
+
+    router.post('/polymarket/positions/manual', async (req: Request, res: Response) => {
+      try {
+        const marketId = String(req.body?.marketId ?? '');
+        const rawOutcome = String(req.body?.outcome ?? '').toUpperCase();
+        if (!marketId || (rawOutcome !== 'YES' && rawOutcome !== 'NO')) {
+          res.status(400).json({ error: 'Valid marketId and YES/NO outcome required' });
+          return;
+        }
+        const amountUsdt =
+          req.body?.amountUsdt !== undefined ? Number(req.body.amountUsdt) : undefined;
+        const snapshot = await polymarket.manualOpenPaperPosition(
+          marketId,
+          rawOutcome,
+          amountUsdt,
+        );
+        res.json(snapshot);
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Manual Polymarket PAPER entry failed',
+        });
+      }
+    });
+
+    router.post('/polymarket/geo-check', async (_req: Request, res: Response) => {
+      try {
+        const snapshot = await polymarket.checkGeoStatus();
+        res.json(snapshot);
+      } catch (err) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Polymarket geo check failed',
+        });
+      }
+    });
   }
 
   return router;

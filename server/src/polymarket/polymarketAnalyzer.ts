@@ -4,7 +4,7 @@ import type {
   PolymarketOutcomeSide,
   PolymarketStrategyType,
 } from '@bot/shared';
-import type { RawPolymarketMarket } from './polymarketClient.js';
+import type { PriceHistoryPoint, RawPolymarketMarket } from './polymarketClient.js';
 
 export interface SpotMarketInfo {
   price: number;
@@ -15,6 +15,21 @@ export interface ParsedCryptoQuestion {
   symbol: string;
   strikePrice: number;
   direction: 'ABOVE' | 'BELOW' | 'REACH' | 'DIP';
+}
+
+export interface EventOrderflowContext {
+  history?: PriceHistoryPoint[];
+  bidDepthUsdt?: number;
+  askDepthUsdt?: number;
+  watched?: boolean;
+}
+
+export interface HistoryVolatilityMetrics {
+  priceChange1hPct: number;
+  priceChange24hPct: number;
+  mean6h: number;
+  devFrom6hMeanPct: number;
+  range24hPct: number;
 }
 
 const SYMBOL_PATTERNS: Array<[RegExp, string]> = [
@@ -39,10 +54,10 @@ export function normalCdf(z: number): number {
   const x = Math.abs(z) / Math.SQRT2;
   const t = 1 / (1 + 0.3275911 * x);
   const poly =
-    (((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) *
+    ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) *
       t +
       0.254829592) *
-      t);
+    t;
   const erf = 1 - poly * Math.exp(-x * x);
   return 0.5 * (1 + sign * erf);
 }
@@ -73,7 +88,6 @@ export function parseCryptoMarketQuestion(question: string): ParsedCryptoQuestio
   const multiplier = suffix === 'm' ? 1_000_000 : suffix === 'k' ? 1_000 : 1;
   const strikePrice = rawNum * multiplier;
 
-  // Guard against multi-billion dollar macro/valuation strikes mistaken for unit price
   if (strikePrice > 2_000_000) return null;
 
   let direction: ParsedCryptoQuestion['direction'] | null = null;
@@ -124,22 +138,61 @@ export function estimateCryptoFairYesProb(
 }
 
 /**
- * Evaluates a Polymarket contract for structural arbitrage or Binance-derived crypto mispricing.
+ * Extracts short-term momentum, 24h range, and 6h mean deviation from 15-minute CLOB price history.
+ */
+export function computeHistoryMetrics(
+  history: PriceHistoryPoint[],
+  currentYesPrice: number,
+): HistoryVolatilityMetrics {
+  if (history.length === 0) {
+    return {
+      priceChange1hPct: 0,
+      priceChange24hPct: 0,
+      mean6h: currentYesPrice,
+      devFrom6hMeanPct: 0,
+      range24hPct: 0,
+    };
+  }
+
+  const firstP = history[0]?.p ?? currentYesPrice;
+  const idx1h = Math.max(0, history.length - 5);
+  const p1h = history[idx1h]?.p ?? firstP;
+  const recent6h = history.slice(-24);
+  const mean6h =
+    recent6h.reduce((sum, pt) => sum + pt.p, 0) / Math.max(1, recent6h.length);
+
+  let minP = currentYesPrice;
+  let maxP = currentYesPrice;
+  for (const pt of history) {
+    if (pt.p < minP) minP = pt.p;
+    if (pt.p > maxP) maxP = pt.p;
+  }
+
+  return {
+    priceChange1hPct: Number(((currentYesPrice - p1h) * 100).toFixed(2)),
+    priceChange24hPct: Number(((currentYesPrice - firstP) * 100).toFixed(2)),
+    mean6h,
+    devFrom6hMeanPct: Number(((currentYesPrice - mean6h) * 100).toFixed(2)),
+    range24hPct: Number(((maxP - minP) * 100).toFixed(2)),
+  };
+}
+
+/**
+ * Evaluates a Polymarket contract for pair arbitrage, Binance-derived crypto mispricing,
+ * or non-crypto event volatility/orderflow breakout and spike fade.
  */
 export function evaluatePolymarketOpportunity(
   raw: RawPolymarketMarket,
   spotBySymbol: Map<string, SpotMarketInfo>,
   config: PolymarketConfig,
   nowMs = Date.now(),
+  orderflowCtx?: EventOrderflowContext,
 ): PolymarketMarket {
   const yesAsk = clamp(raw.bestAsk > 0 ? raw.bestAsk : raw.yesPrice, 0.01, 0.99);
   const yesBid = clamp(raw.bestBid > 0 ? raw.bestBid : raw.yesPrice, 0.01, yesAsk);
-  const noAsk = clamp(
-    raw.bestBid > 0 ? 1 - raw.bestBid : raw.noPrice,
-    0.01,
-    0.99,
-  );
+  const noAsk = clamp(raw.bestBid > 0 ? 1 - raw.bestBid : raw.noPrice, 0.01, 0.99);
   const spreadPct = raw.spread * 100;
+  const watched = Boolean(orderflowCtx?.watched);
 
   const reasons: string[] = [];
   const vetoReasons: string[] = [];
@@ -158,9 +211,7 @@ export function evaluatePolymarketOpportunity(
     );
   }
   if (spreadPct > config.maxSpreadPct) {
-    vetoReasons.push(
-      `Spread ${spreadPct.toFixed(1)}% exceeds max ${config.maxSpreadPct}%`,
-    );
+    vetoReasons.push(`Spread ${spreadPct.toFixed(1)}% exceeds max ${config.maxSpreadPct}%`);
   }
 
   let strategyType: PolymarketStrategyType = 'MARKET_WATCH';
@@ -172,6 +223,34 @@ export function evaluatePolymarketOpportunity(
   let direction: ParsedCryptoQuestion['direction'] | undefined;
   let spotPrice: number | undefined;
   let fairYesProb: number | undefined;
+  let priceChange1hPct: number | undefined;
+  let priceChange24hPct: number | undefined;
+  let range24hPct: number | undefined;
+  let bidAskImbalance: number | undefined;
+
+  if (orderflowCtx?.history && orderflowCtx.history.length > 0) {
+    const metrics = computeHistoryMetrics(orderflowCtx.history, raw.yesPrice);
+    priceChange1hPct = metrics.priceChange1hPct;
+    priceChange24hPct = metrics.priceChange24hPct;
+    range24hPct = metrics.range24hPct;
+  }
+  if (
+    orderflowCtx?.bidDepthUsdt !== undefined &&
+    orderflowCtx?.askDepthUsdt !== undefined &&
+    orderflowCtx.askDepthUsdt > 0
+  ) {
+    bidAskImbalance = Number(
+      (orderflowCtx.bidDepthUsdt / orderflowCtx.askDepthUsdt).toFixed(2),
+    );
+  }
+
+  const telemetryPatch = {
+    ...(priceChange1hPct !== undefined ? { priceChange1hPct } : {}),
+    ...(priceChange24hPct !== undefined ? { priceChange24hPct } : {}),
+    ...(range24hPct !== undefined ? { range24hPct } : {}),
+    ...(bidAskImbalance !== undefined ? { bidAskImbalance } : {}),
+    ...(watched ? { watched } : {}),
+  };
 
   // Strategy B: Structural YES + NO <= 0.985 pair arbitrage
   const pairCost = yesAsk + noAsk;
@@ -189,6 +268,7 @@ export function evaluatePolymarketOpportunity(
       ...raw,
       bestBid: yesBid,
       bestAsk: yesAsk,
+      ...telemetryPatch,
       edgePct,
       recommendedSide,
       strategyType,
@@ -249,15 +329,76 @@ export function evaluatePolymarketOpportunity(
           );
         }
         if (bestEdge < config.minEdgePct) {
-          vetoReasons.push(
-            `Model edge ${bestEdge.toFixed(1)}% below min ${config.minEdgePct}%`,
-          );
+          vetoReasons.push(`Model edge ${bestEdge.toFixed(1)}% below min ${config.minEdgePct}%`);
         }
 
         if (vetoReasons.length === 0) {
           recommendedSide = bestSide;
           confidence = Math.round(clamp(58 + bestEdge * 1.4, 60, 96));
         }
+      }
+    }
+  } else if (orderflowCtx?.history && orderflowCtx.history.length >= 8) {
+    // Strategy C: Event / Politics / Tech Volatility & Orderflow Imbalance
+    const metrics = computeHistoryMetrics(orderflowCtx.history, raw.yesPrice);
+    const imb = bidAskImbalance ?? 1;
+
+    if (metrics.range24hPct >= 8) {
+      strategyType = 'EVENT_VOLATILITY';
+    }
+
+    let candidateSide: PolymarketOutcomeSide | null = null;
+    let candidateEdge = 0;
+
+    if (metrics.priceChange1hPct >= 5 && imb >= 2.2) {
+      candidateSide = 'YES';
+      candidateEdge = Math.min(25, metrics.priceChange1hPct + (imb - 1.5) * 3);
+      reasons.push(
+        `Orderflow breakout: YES +${metrics.priceChange1hPct.toFixed(1)}pp (1h) with ${imb.toFixed(1)}x bid depth`,
+      );
+    } else if (metrics.priceChange1hPct <= -5 && imb <= 0.45) {
+      candidateSide = 'NO';
+      candidateEdge = Math.min(
+        25,
+        Math.abs(metrics.priceChange1hPct) + (1 / Math.max(imb, 0.1) - 1.5) * 2.5,
+      );
+      reasons.push(
+        `Orderflow breakdown: YES ${metrics.priceChange1hPct.toFixed(1)}pp (1h) with heavy ask pressure (${imb.toFixed(2)}x)`,
+      );
+    } else if (metrics.range24hPct >= 10 && metrics.devFrom6hMeanPct >= 12 && imb <= 1.2) {
+      candidateSide = 'NO';
+      candidateEdge = Math.min(22, metrics.devFrom6hMeanPct * 0.75);
+      reasons.push(
+        `Overreaction fade: YES +${metrics.devFrom6hMeanPct.toFixed(1)}pp above 6h mean without bid support`,
+      );
+    } else if (metrics.range24hPct >= 10 && metrics.devFrom6hMeanPct <= -12 && imb >= 0.85) {
+      candidateSide = 'YES';
+      candidateEdge = Math.min(22, Math.abs(metrics.devFrom6hMeanPct) * 0.75);
+      reasons.push(
+        `Panic fade: YES ${metrics.devFrom6hMeanPct.toFixed(1)}pp below 6h mean with stabilizing book`,
+      );
+    } else if (metrics.range24hPct >= 8) {
+      reasons.push(
+        `Volatile ${metrics.range24hPct.toFixed(1)}pp 24h range (1h ${metrics.priceChange1hPct >= 0 ? '+' : ''}${metrics.priceChange1hPct.toFixed(1)}pp, book ${imb.toFixed(2)}x)`,
+      );
+    }
+
+    if (candidateSide !== null) {
+      edgePct = Number(candidateEdge.toFixed(2));
+      const entryCost = candidateSide === 'YES' ? yesAsk : noAsk;
+      if (entryCost < 0.15 || entryCost > 0.85) {
+        vetoReasons.push(
+          `Event contract price $${entryCost.toFixed(2)} outside 0.15–0.85 trade zone`,
+        );
+      }
+      if (candidateEdge < config.minEdgePct) {
+        vetoReasons.push(
+          `Volatility edge ${candidateEdge.toFixed(1)}% below min ${config.minEdgePct}%`,
+        );
+      }
+      if (vetoReasons.length === 0) {
+        recommendedSide = candidateSide;
+        confidence = Math.round(clamp(60 + candidateEdge * 1.4, 60, 94));
       }
     }
   }
@@ -271,6 +412,7 @@ export function evaluatePolymarketOpportunity(
     ...(direction ? { direction } : {}),
     ...(spotPrice !== undefined ? { spotPrice } : {}),
     ...(fairYesProb !== undefined ? { fairYesProb } : {}),
+    ...telemetryPatch,
     edgePct,
     recommendedSide,
     strategyType,

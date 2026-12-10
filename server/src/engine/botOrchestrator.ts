@@ -1322,9 +1322,21 @@ export class BotOrchestrator extends EventEmitter {
       };
     }
 
+    const nowDate = new Date();
+    const dayStartMs = Date.UTC(
+      nowDate.getUTCFullYear(),
+      nowDate.getUTCMonth(),
+      nowDate.getUTCDate(),
+    );
+    const dailySlLossCount = this.db.getDailySlLossCount(this.mode, dayStartMs);
+
     return {
       status: this.getBotStatus(),
-      account,
+      account: {
+        ...account,
+        dailySlLossCount,
+        maxDailySlLosses: 2,
+      },
       positions,
       closedPositions,
       scanner: this.scannerCandidates,

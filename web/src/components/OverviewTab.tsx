@@ -579,9 +579,20 @@ export function OverviewTab({
                 style={{ width: `${dailyLossUsedPct}%` }}
               />
             </div>
-            <div className="mt-1 flex justify-between text-[10px] text-slate-500">
+            <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-500">
               <span>Protected by Auto Break-Even + SL</span>
-              <span>Limit: -{account.dailyLossLimitPct}%</span>
+              <span
+                className={`font-mono-num font-semibold ${
+                  (account.dailySlLossCount ?? 0) >= (account.maxDailySlLosses ?? 2)
+                    ? 'text-rose-400'
+                    : (account.dailySlLossCount ?? 0) > 0
+                      ? 'text-amber-300'
+                      : 'text-slate-400'
+                }`}
+              >
+                SL Guard: {account.dailySlLossCount ?? 0}/{account.maxDailySlLosses ?? 2} · Limit: -
+                {account.dailyLossLimitPct}%
+              </span>
             </div>
           </div>
         </div>

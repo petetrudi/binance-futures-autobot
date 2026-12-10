@@ -9,6 +9,7 @@ import type {
   DashboardSnapshot,
   NewsItem,
   PolymarketConfig,
+  PolymarketMarket,
   PolymarketSnapshot,
   Position,
   ScannerCandidate,
@@ -160,4 +161,29 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(payload),
     }),
+  searchPolymarket: (q: string) =>
+    request<{ markets: PolymarketMarket[] }>(
+      `/api/polymarket/search?q=${encodeURIComponent(q)}`,
+    ),
+  addPolymarketWatch: (marketId: string, slug: string, question: string) =>
+    request<PolymarketSnapshot>('/api/polymarket/watchlist', {
+      method: 'POST',
+      body: JSON.stringify({ marketId, slug, question }),
+    }),
+  removePolymarketWatch: (marketId: string) =>
+    request<PolymarketSnapshot>(
+      `/api/polymarket/watchlist/${encodeURIComponent(marketId)}`,
+      { method: 'DELETE' },
+    ),
+  manualOpenPolymarketPosition: (
+    marketId: string,
+    outcome: 'YES' | 'NO',
+    amountUsdt?: number,
+  ) =>
+    request<PolymarketSnapshot>('/api/polymarket/positions/manual', {
+      method: 'POST',
+      body: JSON.stringify({ marketId, outcome, amountUsdt }),
+    }),
+  checkPolymarketGeo: () =>
+    request<PolymarketSnapshot>('/api/polymarket/geo-check', { method: 'POST' }),
 };

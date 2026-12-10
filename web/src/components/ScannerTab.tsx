@@ -138,6 +138,23 @@ export function ScannerTab({
                         >
                           {sig.action} ({sig.confidence}%)
                         </span>
+                        {sig.convictionTier && (
+                          <span
+                            className={`ml-1.5 rounded border px-1.5 py-0.5 text-[10px] font-bold ${
+                              sig.convictionTier === 'TIER_S'
+                                ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-300'
+                                : sig.convictionTier === 'TIER_A'
+                                  ? 'border-indigo-500/40 bg-indigo-500/15 text-indigo-300'
+                                  : 'border-slate-700 bg-slate-800/80 text-slate-300'
+                            }`}
+                          >
+                            {sig.convictionTier === 'TIER_S'
+                              ? 'TIER_S 10x'
+                              : sig.convictionTier === 'TIER_A'
+                                ? 'TIER_A 7x'
+                                : 'TIER_B 3-5x'}
+                          </span>
+                        )}
                         {sig.executed && (
                           <div className="mt-1 text-[10px] font-semibold text-emerald-400">
                             EXECUTED
