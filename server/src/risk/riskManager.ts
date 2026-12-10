@@ -52,18 +52,42 @@ export function estimateIsolatedLiquidationPrice(
 }
 
 /**
- * Prevents stacking multiple correlated same-direction bets in a single scan cycle,
- * within 20 minutes of opening a prior same-direction position, or while any existing
- * same-side position is suffering >1.5% ROE drawdown.
+ * Scales per-trade risk budget by signal conviction & regime so marginal/ranging
+ * entries act as smaller probes (~0.41% risk) while high-conviction aligned trends take full 1.0x size.
+ */
+export function computeConvictionRiskMultiplier(signal: TradeSignal): number {
+  const isMeanReversion = signal.reasons.some((r) =>
+    /mean-reversion|exhaustion/i.test(r),
+  );
+  if (signal.regime === 'RANGING' || signal.confidence < 75 || isMeanReversion) {
+    return 0.55;
+  }
+  if (
+    (signal.regime === 'STRONG_TREND_UP' || signal.regime === 'STRONG_TREND_DOWN') &&
+    signal.confidence >= 76
+  ) {
+    return 1.0;
+  }
+  return 0.75;
+}
+
+/**
+ * Prevents stacking multiple entries in one scan cycle, rapid-fire cross-direction
+ * whipsaw entries (< 12m apart), correlated same-direction bets (< 20m apart), or
+ * stacking while any existing same-side position is suffering >1.5% ROE drawdown.
  */
 export function evaluateCorrelationPacing(
   side: 'LONG' | 'SHORT',
   openPositions: Position[],
   openedThisCycleCount: number,
   nowMs = Date.now(),
+  openedTotalThisCycle = openedThisCycleCount,
 ): string | null {
   if (openedThisCycleCount >= 1) {
     return 'Cycle pacing: max 1 new same-direction entry per scan';
+  }
+  if (openedTotalThisCycle >= 1) {
+    return 'Cycle pacing: max 1 new position entry per scan cycle';
   }
   const minSameSideGapMs = 20 * 60_000;
   const tooSoonSameSide = openPositions.some(
@@ -71,6 +95,13 @@ export function evaluateCorrelationPacing(
   );
   if (tooSoonSameSide) {
     return `Correlation pacing: waiting 20m cooldown after recent ${side} entry`;
+  }
+  const minAnySideGapMs = 12 * 60_000;
+  const tooSoonAnySide = openPositions.some(
+    (p) => nowMs - p.openedAt < minAnySideGapMs,
+  );
+  if (tooSoonAnySide) {
+    return 'Whipsaw pacing: waiting 12m cooldown after recent position open';
   }
   const hasUnderPressure = openPositions.some(
     (p) =>
@@ -147,6 +178,20 @@ export function evaluateRisk({
     }
   }
 
+  // Global post-SL pause: prevent immediate revenge/whipsaw entries on other coins for 15m after any hard SL exit
+  if (recentLossSymbolTimes && recentLossSymbolTimes.size > 0) {
+    const mostRecentLossAt = Math.max(...recentLossSymbolTimes.values());
+    const globalSlCooldownMs = 15 * 60_000;
+    const remainingGlobalMs = globalSlCooldownMs - (nowMs - mostRecentLossAt);
+    if (remainingGlobalMs > 0) {
+      const mins = Math.ceil(remainingGlobalMs / 60_000);
+      return reject(
+        `Market whipsaw cooldown: waiting ${mins}m after recent SL exit`,
+        leverage,
+      );
+    }
+  }
+
   const lastClosed = recentClosedSymbolTimes.get(signal.symbol);
   if (lastClosed !== undefined) {
     const cooldownMs = riskConfig.symbolCooldownMinutes * 60_000;
@@ -177,7 +222,9 @@ export function evaluateRisk({
     ? Math.min(Math.max(0, account.availableBalance), capitalCap)
     : Math.max(0, account.availableBalance);
 
-  const riskBudgetUsdt = effectiveEquity * (riskConfig.riskPerTradePct / 100);
+  const convictionMultiplier = computeConvictionRiskMultiplier(signal);
+  const riskBudgetUsdt =
+    effectiveEquity * (riskConfig.riskPerTradePct / 100) * convictionMultiplier;
   const desiredNotional = riskBudgetUsdt / stopDistPct;
 
   const maxMarginUsdt = Math.min(

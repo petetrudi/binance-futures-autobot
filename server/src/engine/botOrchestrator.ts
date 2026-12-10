@@ -274,38 +274,55 @@ export class BotOrchestrator extends EventEmitter {
       );
       if (unseen.length > 0) {
         const now = Date.now();
-        const batch = unseen.slice(0, 24);
+        const prioritized = [...unseen].sort((a, b) => {
+          const aUrgent = isUrgentCryptoCatalyst(a.title, a.summarySourceText) ? 1 : 0;
+          const bUrgent = isUrgentCryptoCatalyst(b.title, b.summarySourceText) ? 1 : 0;
+          return bUrgent - aUrgent || b.publishedAt - a.publishedAt;
+        });
+        const batch = prioritized.slice(0, 24);
         const hasGeminiKey = Boolean(this.credentials.geminiApiKey?.trim());
         const inCooldown = now < this.geminiCooldownUntilMs;
         const hasUrgent = batch.some((item) =>
           isUrgentCryptoCatalyst(item.title, item.summarySourceText),
         );
-        const spacingMs = hasUrgent ? 5 * 60_000 : 45 * 60_000;
+        // Hard spacing floor fits safely under Free Tier 20 RPD (~1 call / 75m, or 25m for urgent catalysts)
+        const spacingMs = hasUrgent ? 25 * 60_000 : 75 * 60_000;
         const useGemini =
           hasGeminiKey &&
           !inCooldown &&
-          (batch.length >= 4 || now - this.lastGeminiBatchAt >= spacingMs);
+          now - this.lastGeminiBatchAt >= spacingMs;
 
         if (useGemini) {
           this.lastGeminiBatchAt = now;
         }
 
         const aiErrors: string[] = [];
-        const analyzed = await analyzeArticlesBatch(batch, {
-          apiKey: useGemini ? this.credentials.geminiApiKey : undefined,
-          model: this.strategyConfig.geminiModel,
-          onError: (err) => {
-            const msg = err instanceof Error ? err.message : String(err);
-            if (!aiErrors.includes(msg)) aiErrors.push(msg);
-            const retryMs = parseGeminiRetryDelayMs(err);
-            if (retryMs > 0) {
-              this.geminiCooldownUntilMs = Math.max(
-                this.geminiCooldownUntilMs,
-                Date.now() + retryMs,
-              );
-            }
-          },
-        });
+        const geminiSlice = useGemini ? batch.slice(0, 8) : [];
+        const lexiconSlice = useGemini ? batch.slice(8) : batch;
+
+        const [aiAnalyzed, lexiconAnalyzed] = await Promise.all([
+          geminiSlice.length > 0
+            ? analyzeArticlesBatch(geminiSlice, {
+                apiKey: this.credentials.geminiApiKey,
+                model: this.strategyConfig.geminiModel,
+                onError: (err) => {
+                  const msg = err instanceof Error ? err.message : String(err);
+                  if (!aiErrors.includes(msg)) aiErrors.push(msg);
+                  const retryMs = parseGeminiRetryDelayMs(err);
+                  if (retryMs > 0) {
+                    this.geminiCooldownUntilMs = Math.max(
+                      this.geminiCooldownUntilMs,
+                      Date.now() + retryMs,
+                    );
+                  }
+                },
+              })
+            : Promise.resolve([]),
+          lexiconSlice.length > 0
+            ? analyzeArticlesBatch(lexiconSlice)
+            : Promise.resolve([]),
+        ]);
+        const analyzed = [...aiAnalyzed, ...lexiconAnalyzed];
         if (aiErrors.length > 0) {
           this.log(
             'WARN',
@@ -492,6 +509,7 @@ export class BotOrchestrator extends EventEmitter {
               openPositions,
               openedThisCycleBySide[signal.action],
               nowExec,
+              openedThisCycleBySide.LONG + openedThisCycleBySide.SHORT,
             );
             if (marginCooldownUntilTs > nowExec) {
               const minsLeft = Math.ceil((marginCooldownUntilTs - nowExec) / 60_000);

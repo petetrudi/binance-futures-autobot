@@ -18,6 +18,7 @@ import {
 import { isCryptoRelevantArticle } from '../news/newsFetcher.js';
 import {
   analyzeArticleLexicon,
+  hasBlackSwanTriggerKeyword,
   shouldSuppressBlackSwan,
 } from '../news/sentimentAnalyzer.js';
 
@@ -1027,8 +1028,13 @@ export class BotDatabase {
       }
       if (row.is_black_swan === 1) {
         const suppressed = shouldSuppressBlackSwan(row.title, row.summary);
+        const missingKeyword = !hasBlackSwanTriggerKeyword(row.title, row.summary);
         const rescored = analyzeArticleLexicon(row.title, '');
-        if (suppressed || (row.analysis_source === 'LEXICON' && !rescored.isBlackSwan)) {
+        if (
+          suppressed ||
+          missingKeyword ||
+          (row.analysis_source === 'LEXICON' && !rescored.isBlackSwan)
+        ) {
           updateStmt.run(
             rescored.sentiment,
             rescored.score,

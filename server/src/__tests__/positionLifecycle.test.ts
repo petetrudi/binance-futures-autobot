@@ -358,4 +358,45 @@ describe('Position lifecycle 3-TP state machine', () => {
     const btcTp2 = resolvePartialCloseQuantity(0.001, 0.002, 30, 62000, BTC_FILTER);
     expect(btcTp2).toBe(0);
   });
+
+  it('closes stalled pre-TP1 trades at 12h TIME_EXIT while allowing TP1-protected runners up to 36h', () => {
+    const openedAt = 1_000_000;
+    const preTp1 = makePosition({ openedAt, tp1Hit: false, trailingActive: false });
+    const preTp1Decision = evaluatePositionTick(
+      preTp1,
+      2005,
+      20,
+      NEUTRAL_NEWS,
+      openedAt + 12 * 3_600_000,
+      DEFAULT_STRATEGY_CONFIG,
+    );
+    expect(preTp1Decision.type).toBe('CLOSE_TIME_EXIT');
+
+    const tp1Runner = makePosition({
+      openedAt,
+      tp1Hit: true,
+      stopLoss: 2003,
+      remainingQuantity: 0.6,
+      peakPrice: 2055,
+    });
+    const at18h = evaluatePositionTick(
+      tp1Runner,
+      2035,
+      20,
+      NEUTRAL_NEWS,
+      openedAt + 18 * 3_600_000,
+      DEFAULT_STRATEGY_CONFIG,
+    );
+    expect(at18h.type).toBe('HOLD');
+
+    const at36h = evaluatePositionTick(
+      tp1Runner,
+      2035,
+      20,
+      NEUTRAL_NEWS,
+      openedAt + 36 * 3_600_000,
+      DEFAULT_STRATEGY_CONFIG,
+    );
+    expect(at36h.type).toBe('CLOSE_TIME_EXIT');
+  });
 });

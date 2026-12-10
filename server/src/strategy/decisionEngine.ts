@@ -204,15 +204,22 @@ export function evaluateSignal({
     }
   }
 
-  // Anti-chasing guard: avoid entering far from EMA 9 after a vertical spike unless high-volume or squeeze breakout
+  // Anti-chasing & anti-spike guard: reject vertical extensions from EMA 9 (hard ceiling at 2.5 ATR even on high volume)
   const ema9DistAtr = technical.indicators15m.ema9DistanceAtr;
-  if (typeof ema9DistAtr === 'number' && technical.indicators15m.volumeRatio < 2.0 && !isSqueezeBreakout) {
-    if (rawSide === 'LONG' && ema9DistAtr > 1.9) {
+  if (typeof ema9DistAtr === 'number') {
+    const standardExtended = technical.indicators15m.volumeRatio < 2.0 && !isSqueezeBreakout;
+    if (
+      (rawSide === 'LONG' && ema9DistAtr > 2.5) ||
+      (standardExtended && rawSide === 'LONG' && ema9DistAtr > 1.75)
+    ) {
       vetoReasons.push(
         `Overextended above EMA 9 (${ema9DistAtr.toFixed(2)} ATR) — wait for pullback before entry`,
       );
     }
-    if (rawSide === 'SHORT' && ema9DistAtr < -1.9) {
+    if (
+      (rawSide === 'SHORT' && ema9DistAtr < -2.5) ||
+      (standardExtended && rawSide === 'SHORT' && ema9DistAtr < -1.75)
+    ) {
       vetoReasons.push(
         `Overextended below EMA 9 (${Math.abs(ema9DistAtr).toFixed(2)} ATR) — wait for pullback before entry`,
       );

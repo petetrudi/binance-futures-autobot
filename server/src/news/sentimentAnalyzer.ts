@@ -35,7 +35,7 @@ const ACTIVE_CRISIS_PATTERNS = [
 ];
 
 const RETROSPECTIVE_OR_LEGAL_PATTERN =
-  /\b(tops?\s+(?:january|february|march|april|may|june|july|august|september|october|november|december|\d{4})|(?:monthly|quarterly|annual|yearly)\s+(?:report|roundup|summary|thefts?|hacks?|losses)|(?:january|february|march|april|may|june|july|august|september|october|november|december)\s+(?:crypto[\s-]*)?(?:thefts?|hacks?|exploits?|losses)|roundup|recap|retrospective|post[\s-]?mortem|judge|court|sentenc(?:e|ed|ing)|pleads?\s+guilty|settlement|restitution|reimburse(?:d|ment)?|compensat(?:e|ion)|deadline\s+to\s+return)\b/i;
+  /\b(tops?\s+(?:january|february|march|april|may|june|july|august|september|october|november|december|\d{4})|(?:monthly|quarterly|annual|yearly)\s+(?:report|roundup|summary|thefts?|hacks?|losses)|(?:january|february|march|april|may|june|july|august|september|october|november|december)\s+(?:crypto[\s-]*)?(?:thefts?|hacks?|exploits?|losses)|roundup|recap|retrospective|post[\s-]?mortem|judge|court|sentenc(?:e|ed|ing)|pleads?\s+guilty|settlement|restitution|reimburse(?:d|ment)?|compensat(?:e|ion)|deadline\s+to\s+return|(?:pushed|put|kept)\b[\s\S]{0,40}\b(?:agenda|spotlight|focus)|(?:global\s+)?watchdog|says\s+(?:global\s+)?(?:watchdog|regulator)|(?:years|months)\s+(?:after|later|since|ago)|fight(?:ing|s)?\s+fud|\bfud\b[\s\S]{0,30}\bfud\b|\bstock\s+(?:slides?|falls?|drops?|slips?))\b/i;
 
 const SERVICE_RESTORED_PATTERN =
   /\b(restor(?:es?|ed|ing)|resum(?:es?|ed|ing)|reopen(?:s|ed|ing)?)\b[\s\S]{0,60}\b(trading|services|withdrawals|deposits|operations|swaps)\b/i;
@@ -51,6 +51,14 @@ const CORPORATE_RANSOM_PATTERN =
 
 const CRYPTO_INFRASTRUCTURE_TARGET_PATTERN =
   /\b(?:crypto(?:currency)?[\s-]*exchange|defi|protocol|bridge|smart[\s-]?contract|hot[\s-]?wallet|liquidity[\s-]?pool|dex|cex|binance|coinbase|bybit|okx|kraken|hyperliquid|bitget)\b/i;
+
+export function hasBlackSwanTriggerKeyword(title: string, body = ''): boolean {
+  const text = `${title}. ${body}`.trim();
+  return (
+    BLACK_SWAN_PATTERNS.some((pat) => pat.test(text)) ||
+    ACTIVE_CRISIS_PATTERNS.some((pat) => pat.test(text))
+  );
+}
 
 /**
  * Returns true when a headline/summary is negated, recovered/returned, retrospective/legal,
@@ -332,6 +340,7 @@ export async function analyzeArticlesBatch(
         const suppressAiBlackSwan =
           aiIsBlackSwan &&
           (shouldSuppressBlackSwan(raw.title, raw.summarySourceText) ||
+            !hasBlackSwanTriggerKeyword(raw.title, raw.summarySourceText) ||
             !isCryptoRelevantArticle(raw.title, raw.summarySourceText));
         const finalIsBlackSwan = aiIsBlackSwan && !suppressAiBlackSwan;
         const clampedAiScore = clamp(Math.round(ai.score), -100, 100);

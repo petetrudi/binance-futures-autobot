@@ -266,14 +266,18 @@ export function evaluatePositionTick(
     }
   }
 
-  // 7. Intraday Max Hold Time Exit (avoid dead capital if position stalls near flat)
+  // 7. Intraday Max Hold Time Exit (free break-even TP1/trailing runners up to 3x window so winners can reach TP2/TP3)
   const holdMs = nowMs - position.openedAt;
   const maxHoldMs = strategyConfig.maxHoldHours * 3_600_000;
-  if (holdMs >= maxHoldMs) {
+  const isProtectedRunner = position.tp1Hit || position.trailingActive;
+  const effectiveMaxHoldMs = isProtectedRunner ? maxHoldMs * 3 : maxHoldMs;
+  if (holdMs >= effectiveMaxHoldMs) {
     return {
       type: 'CLOSE_TIME_EXIT',
       triggerPrice: markPrice,
-      reason: `Intraday max hold window (${strategyConfig.maxHoldHours}h) elapsed`,
+      reason: isProtectedRunner
+        ? `Extended runner hold window (${strategyConfig.maxHoldHours * 3}h) elapsed`
+        : `Intraday max hold window (${strategyConfig.maxHoldHours}h) elapsed`,
     };
   }
 

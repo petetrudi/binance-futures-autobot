@@ -258,6 +258,52 @@ describe('Risk management engine', () => {
       isolatedMargin: 50,
       unrealizedPnl: 1.4,
     };
-    expect(evaluateCorrelationPacing('LONG', [greenLong], 0, now)).toBeNull();
+    expect(evaluateCorrelationPacing('LONG', [greenLong], 0, now, 0)).toBeNull();
+
+    // Cross-direction whipsaw pacing: SHORT blocked within 12m of a fresh LONG open, or in same cycle
+    expect(evaluateCorrelationPacing('SHORT', [freshLong], 0, now, 0)).toMatch(/12m/i);
+    expect(evaluateCorrelationPacing('SHORT', [], 0, now, 1)).toMatch(/cycle/i);
+  });
+
+  it('applies conviction-tiered sizing probes and 15m global post-SL whipsaw cooldown', () => {
+    const now = Date.now();
+    const highConv = evaluateRisk({
+      signal: makeSignal({ regime: 'STRONG_TREND_UP', confidence: 78 }),
+      account: makeAccount(),
+      openPositions: [],
+      symbolFilter: SOL_FILTER,
+      recentClosedSymbolTimes: new Map(),
+      riskConfig: { ...DEFAULT_RISK_CONFIG, defaultLeverage: 5 },
+      botState: { killSwitchActive: false, running: true },
+      nowMs: now,
+    });
+    const probeConv = evaluateRisk({
+      signal: makeSignal({ regime: 'RANGING', confidence: 72, reasons: ['Range mean-reversion'] }),
+      account: makeAccount(),
+      openPositions: [],
+      symbolFilter: SOL_FILTER,
+      recentClosedSymbolTimes: new Map(),
+      riskConfig: { ...DEFAULT_RISK_CONFIG, defaultLeverage: 5 },
+      botState: { killSwitchActive: false, running: true },
+      nowMs: now,
+    });
+    expect(highConv.approved).toBe(true);
+    expect(probeConv.approved).toBe(true);
+    expect(probeConv.riskUsdt).toBeLessThan(highConv.riskUsdt * 0.65);
+
+    // Another symbol hit hard SL 5m ago -> 15m market whipsaw pause blocks new entries
+    const whipsawBlocked = evaluateRisk({
+      signal: makeSignal({ symbol: 'SOLUSDT' }),
+      account: makeAccount(),
+      openPositions: [],
+      symbolFilter: SOL_FILTER,
+      recentClosedSymbolTimes: new Map([['BNBUSDT', now - 5 * 60_000]]),
+      recentLossSymbolTimes: new Map([['BNBUSDT', now - 5 * 60_000]]),
+      riskConfig: DEFAULT_RISK_CONFIG,
+      botState: { killSwitchActive: false, running: true },
+      nowMs: now,
+    });
+    expect(whipsawBlocked.approved).toBe(false);
+    expect(whipsawBlocked.rejectionReason?.toLowerCase()).toContain('whipsaw cooldown');
   });
 });

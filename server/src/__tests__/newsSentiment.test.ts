@@ -115,6 +115,12 @@ describe('News fetcher and sentiment intelligence', () => {
       'Protocol funds drained before freeze.',
     );
     expect(cryptoExchangeRansom.isBlackSwan).toBe(true);
+
+    const fatfPolicyReflection = analyzeArticleLexicon(
+      "Binance Hack Pushed Crypto 'Up the Agenda,' Says Global Watchdog FATF",
+      'Policy review discusses how past exchange incidents shaped compliance standards.',
+    );
+    expect(fatfPolicyReflection.isBlackSwan).toBe(false);
   });
 
   it('aggregates coin-specific and macro news with exponential time decay', () => {
@@ -277,6 +283,15 @@ describe('News fetcher and sentiment intelligence', () => {
                 isBlackSwan: true,
                 summary: 'CRITICAL RISK: Nestlé ransomware demand in Bitcoin',
               },
+              {
+                index: 2,
+                symbols: ['BTCUSDT'],
+                sentiment: 'BEARISH',
+                score: -75,
+                impact: 'CRITICAL',
+                isBlackSwan: true,
+                summary: 'CRITICAL RISK: Cloudflare stock slides on FUD',
+              },
             ],
           }),
         }),
@@ -300,6 +315,14 @@ describe('News fetcher and sentiment intelligence', () => {
           publishedAt: now,
           summarySourceText: 'Corporate breach ransom extortion notice.',
         },
+        {
+          urlHash: 'u-cf',
+          source: 'CoinDesk',
+          title: 'Cloudflare Stock Slides as Bitcoin Backers Fight FUD With FUD',
+          url: 'https://example.com/cf',
+          publishedAt: now,
+          summarySourceText: 'Equity market commentary on infrastructure stock.',
+        },
       ],
       { geminiClient: geminiFalseBsClient as never, model: 'gemini-3.8-flash' },
     );
@@ -309,6 +332,8 @@ describe('News fetcher and sentiment intelligence', () => {
     expect(filteredAi[1].analysisSource).toBe('GEMINI_AI');
     expect(filteredAi[1].isBlackSwan).toBe(false);
     expect(filteredAi[1].score).toBe(0);
+    expect(filteredAi[2].isBlackSwan).toBe(false);
+    expect(filteredAi[2].score).toBe(0);
   });
 
   it('filters out off-topic non-crypto articles while retaining crypto and macro catalysts', () => {

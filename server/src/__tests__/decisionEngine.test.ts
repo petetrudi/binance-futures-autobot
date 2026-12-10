@@ -369,5 +369,23 @@ describe('Decision fusion engine', () => {
     });
     expect(chasedLong.action).toBe('HOLD');
     expect(chasedLong.vetoReasons.some((r) => r.toLowerCase().includes('overextended'))).toBe(true);
+
+    // 6. Extreme blow-off spike (> 2.5 ATR above EMA 9) is blocked even on high volume
+    const spikeLong = evaluateSignal({
+      technical: makeTechnical({
+        symbol: 'SOLUSDT',
+        technicalScore: 86,
+        indicators15m: {
+          ...base.indicators15m,
+          ema9DistanceAtr: 2.65,
+          volumeRatio: 2.4,
+        },
+      }),
+      newsContext: makeNews({ newsScore: 0, dominantSentiment: 'NEUTRAL' }),
+      btcChange1hPct: 0.2,
+      strategyConfig: DEFAULT_STRATEGY_CONFIG,
+    });
+    expect(spikeLong.action).toBe('HOLD');
+    expect(spikeLong.vetoReasons.some((r) => r.toLowerCase().includes('overextended'))).toBe(true);
   });
 });
