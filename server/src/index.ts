@@ -70,7 +70,12 @@ const orchestrator = new BotOrchestrator(
   process.env.LIVE_TRADING_CONFIRMED === 'true',
 );
 
-const polymarketOrchestrator = new PolymarketOrchestrator(db, marketStream);
+const polymarketOrchestrator = new PolymarketOrchestrator(
+  db,
+  marketStream,
+  undefined,
+  (sym) => orchestrator.getSymbolTrendBias(sym),
+);
 
 const app = express();
 app.use(cors());

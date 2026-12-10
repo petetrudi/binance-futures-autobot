@@ -1128,6 +1128,24 @@ export class BotOrchestrator extends EventEmitter {
     });
   }
 
+  getSymbolTrendBias(symbol: string): 'BULLISH' | 'BEARISH' | 'NEUTRAL' {
+    const tech = this.latestTechnical.get(symbol.toUpperCase());
+    if (!tech) return 'NEUTRAL';
+    if (
+      (tech.trend1h === 'BEARISH' && tech.trend4h !== 'BULLISH') ||
+      (tech.trend4h === 'BEARISH' && tech.trend1h === 'NEUTRAL')
+    ) {
+      return 'BEARISH';
+    }
+    if (
+      (tech.trend1h === 'BULLISH' && tech.trend4h !== 'BEARISH') ||
+      (tech.trend4h === 'BULLISH' && tech.trend1h === 'NEUTRAL')
+    ) {
+      return 'BULLISH';
+    }
+    return 'NEUTRAL';
+  }
+
   getBotStatus(): BotStatus {
     return {
       running: this.running,

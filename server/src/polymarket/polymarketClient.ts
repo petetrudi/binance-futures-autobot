@@ -184,28 +184,52 @@ export class PolymarketClient {
     events: unknown,
     hintCategory: PolymarketMarketCategory,
     byId: Map<string, RawPolymarketMarket>,
+    maxPerEvent = 5,
+    maxFeedTotal = 120,
   ): void {
     if (!Array.isArray(events)) return;
+    let addedForFeed = 0;
     for (const ev of events as Array<Record<string, unknown>>) {
+      if (addedForFeed >= maxFeedTotal) break;
       const evSlug = typeof ev.slug === 'string' ? ev.slug : '';
       const subMarkets = Array.isArray(ev.markets)
         ? (ev.markets as Array<Record<string, unknown>>)
         : [];
+      const candidates: RawPolymarketMarket[] = [];
       for (const m of subMarkets) {
         const parsed = normalizeGammaMarket(m, hintCategory, evSlug);
-        if (parsed && !byId.has(parsed.marketId)) {
-          byId.set(parsed.marketId, parsed);
+        if (parsed) candidates.push(parsed);
+      }
+      // Prioritize near-the-money liquid strikes (0.12-0.88) so multi-strike events don't flood with lottery odds
+      candidates.sort((a, b) => {
+        const aTradable = a.yesPrice >= 0.12 && a.yesPrice <= 0.88 ? 0 : 1;
+        const bTradable = b.yesPrice >= 0.12 && b.yesPrice <= 0.88 ? 0 : 1;
+        if (aTradable !== bTradable) return aTradable - bTradable;
+        const distDiff = Math.abs(a.yesPrice - 0.5) - Math.abs(b.yesPrice - 0.5);
+        if (Math.abs(distDiff) > 0.05) return distDiff;
+        return b.liquidity + b.volume24hr - (a.liquidity + a.volume24hr);
+      });
+      for (const m of candidates.slice(0, maxPerEvent)) {
+        if (addedForFeed >= maxFeedTotal) break;
+        if (!byId.has(m.marketId)) {
+          byId.set(m.marketId, m);
+          addedForFeed += 1;
         }
       }
     }
   }
 
   async fetchActiveMarkets(): Promise<RawPolymarketMarket[]> {
-    const tagFeeds: Array<{ tag: string; category: PolymarketMarketCategory; limit: number }> = [
-      { tag: 'crypto', category: 'CRYPTO', limit: 20 },
-      { tag: 'politics', category: 'POLITICS', limit: 15 },
-      { tag: 'tech', category: 'TECH', limit: 10 },
-      { tag: 'economy', category: 'ECONOMY', limit: 10 },
+    const tagFeeds: Array<{
+      tag: string;
+      category: PolymarketMarketCategory;
+      limit: number;
+      cap: number;
+    }> = [
+      { tag: 'crypto', category: 'CRYPTO', limit: 20, cap: 35 },
+      { tag: 'politics', category: 'POLITICS', limit: 15, cap: 30 },
+      { tag: 'tech', category: 'TECH', limit: 10, cap: 20 },
+      { tag: 'economy', category: 'ECONOMY', limit: 10, cap: 20 },
     ];
     const marketsUrl = `${this.gammaBaseUrl}/markets?active=true&closed=false&limit=30&order=volume24hr&ascending=false`;
 
@@ -227,7 +251,7 @@ export class PolymarketClient {
       if (res?.status === 'fulfilled' && res.value.ok) {
         anySuccess = true;
         const payload = await res.value.json().catch(() => []);
-        this.ingestEventsPayload(payload, tagFeeds[i].category, byId);
+        this.ingestEventsPayload(payload, tagFeeds[i].category, byId, 5, tagFeeds[i].cap);
       }
     }
 

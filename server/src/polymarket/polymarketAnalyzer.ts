@@ -9,6 +9,7 @@ import type { PriceHistoryPoint, RawPolymarketMarket } from './polymarketClient.
 export interface SpotMarketInfo {
   price: number;
   intradayRangePct?: number;
+  trendBias?: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
 }
 
 export interface ParsedCryptoQuestion {
@@ -123,12 +124,12 @@ export function estimateCryptoFairYesProb(
   if (direction === 'REACH') {
     if (spot >= strike) return 0.98;
     const dist = Math.abs(Math.log(strike / spot));
-    return clamp(2 * normalCdf(-dist / sigmaSqrtT), 0.01, 0.98);
+    return clamp(2 * normalCdf(-dist / sigmaSqrtT) * 0.78, 0.01, 0.96);
   }
   if (direction === 'DIP') {
     if (spot <= strike) return 0.98;
     const dist = Math.abs(Math.log(strike / spot));
-    return clamp(2 * normalCdf(-dist / sigmaSqrtT), 0.01, 0.98);
+    return clamp(2 * normalCdf(-dist / sigmaSqrtT) * 0.78, 0.01, 0.96);
   }
 
   const d2 = (Math.log(spot / strike) - 0.5 * sigma * sigma * tYears) / sigmaSqrtT;
@@ -297,8 +298,8 @@ export function evaluatePolymarketOpportunity(
         strategyType = 'CRYPTO_PRICE_MODEL';
         const annualVol =
           spotInfo.intradayRangePct && spotInfo.intradayRangePct > 0
-            ? clamp((spotInfo.intradayRangePct / 100) * Math.sqrt(365) * 0.75, 0.45, 1.35)
-            : 0.7;
+            ? clamp((spotInfo.intradayRangePct / 100) * Math.sqrt(365) * 0.55, 0.35, 0.85)
+            : 0.52;
         fairYesProb = Number(
           estimateCryptoFairYesProb(
             spotInfo.price,
@@ -322,6 +323,22 @@ export function evaluatePolymarketOpportunity(
         reasons.push(
           `Model fair YES ${(fairYesProb * 100).toFixed(1)}% vs market ask ${(yesAsk * 100).toFixed(1)}%`,
         );
+
+        const isBullishCryptoBet =
+          (bestSide === 'YES' && (parsed.direction === 'ABOVE' || parsed.direction === 'REACH')) ||
+          (bestSide === 'NO' && (parsed.direction === 'BELOW' || parsed.direction === 'DIP'));
+        const isBearishCryptoBet =
+          (bestSide === 'YES' && (parsed.direction === 'BELOW' || parsed.direction === 'DIP')) ||
+          (bestSide === 'NO' && (parsed.direction === 'ABOVE' || parsed.direction === 'REACH'));
+        if (spotInfo.trendBias === 'BEARISH' && isBullishCryptoBet) {
+          vetoReasons.push(
+            `Binance ${parsed.symbol} trend is BEARISH — blocking bullish crypto bet`,
+          );
+        } else if (spotInfo.trendBias === 'BULLISH' && isBearishCryptoBet) {
+          vetoReasons.push(
+            `Binance ${parsed.symbol} trend is BULLISH — blocking bearish crypto bet`,
+          );
+        }
 
         if (entryCost < 0.12 || entryCost > 0.88) {
           vetoReasons.push(

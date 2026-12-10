@@ -15,6 +15,7 @@ import type { BotDatabase } from '../db/database.js';
 import type { MarketStream } from '../market/marketStream.js';
 import {
   evaluatePolymarketOpportunity,
+  parseCryptoMarketQuestion,
   type SpotMarketInfo,
 } from './polymarketAnalyzer.js';
 import { PolymarketClient } from './polymarketClient.js';
@@ -40,6 +41,7 @@ export class PolymarketOrchestrator {
   private readonly db: BotDatabase;
   private readonly marketStream: MarketStream;
   private readonly client: PolymarketClient;
+  private readonly getTrendBias?: (symbol: string) => 'BULLISH' | 'BEARISH' | 'NEUTRAL';
 
   private running = true;
   private scanning = false;
@@ -55,10 +57,12 @@ export class PolymarketOrchestrator {
     db: BotDatabase,
     marketStream: MarketStream,
     client = new PolymarketClient(),
+    getTrendBias?: (symbol: string) => 'BULLISH' | 'BEARISH' | 'NEUTRAL',
   ) {
     this.db = db;
     this.marketStream = marketStream;
     this.client = client;
+    this.getTrendBias = getTrendBias;
   }
 
   async startEngine(): Promise<void> {
@@ -191,7 +195,12 @@ export class PolymarketOrchestrator {
       if (price <= 0) continue;
       const intradayRangePct =
         ticker.low24h > 0 ? ((ticker.high24h - ticker.low24h) / ticker.low24h) * 100 : undefined;
-      spotMap.set(ticker.symbol, { price, intradayRangePct });
+      const trendBias = this.getTrendBias ? this.getTrendBias(ticker.symbol) : undefined;
+      spotMap.set(ticker.symbol, {
+        price,
+        intradayRangePct,
+        ...(trendBias ? { trendBias } : {}),
+      });
     }
     return spotMap;
   }
@@ -407,6 +416,14 @@ export class PolymarketOrchestrator {
     return this.getSnapshot();
   }
 
+  private inferCryptoAsset(question: string): string | null {
+    return parseCryptoMarketQuestion(question)?.symbol ?? null;
+  }
+
+  private slugFamily(slug: string): string {
+    return slug.toLowerCase().split('-').slice(0, 3).join('-');
+  }
+
   private async executeSignals(
     markets: PolymarketMarket[],
     config: PolymarketConfig,
@@ -423,6 +440,24 @@ export class PolymarketOrchestrator {
       }
       if (openPositions.some((p) => p.marketId === signal.marketId)) {
         continue;
+      }
+      // Enforce max 1 open position per crypto asset (prevents stacking 5 correlated BTC strikes)
+      const asset = signal.cryptoSymbol ?? this.inferCryptoAsset(signal.question);
+      if (
+        asset &&
+        openPositions.some((p) => this.inferCryptoAsset(p.question) === asset)
+      ) {
+        continue;
+      }
+      // Prevent stacking >= 2 EVENT_VOLATILITY positions from the same parent event family
+      if (signal.strategyType === 'EVENT_VOLATILITY') {
+        const sigFam = this.slugFamily(signal.slug);
+        const sameEventCount = openPositions.filter(
+          (p) => p.strategyType === 'EVENT_VOLATILITY' && this.slugFamily(p.slug) === sigFam,
+        ).length;
+        if (sameEventCount >= 2) {
+          continue;
+        }
       }
       const lastClosed = recentClosed.get(signal.marketId);
       if (lastClosed && now - lastClosed < REENTRY_COOLDOWN_MS) {

@@ -389,4 +389,89 @@ describe('Polymarket Prediction Bot (Tahap 1)', () => {
 
     db.close();
   });
+
+  it('calibrates REACH barrier conservatively, blocks counter-trend Binance bets, and prevents BTC multi-slot stacking', async () => {
+    const now = Date.now();
+    // 1. Conservative REACH barrier ($48k -> $60k over 21d stays realistic < 0.25)
+    const probReach60k = estimateCryptoFairYesProb(48_000, 60_000, 'REACH', 21 * 24, 0.52);
+    expect(probReach60k).toBeLessThan(0.25);
+
+    // 2. Binance BEARISH trend vetoes bullish REACH/ABOVE YES, while BULLISH allows it
+    const reachMarket = makeRawMarket({
+      marketId: 'pm-btc-55k',
+      question: 'Will Bitcoin reach $55,000 in December?',
+      yesPrice: 0.28,
+      bestBid: 0.27,
+      bestAsk: 0.29,
+      endDate: new Date(now + 15 * 24 * 3_600_000).toISOString(),
+    });
+    const bearSpot = new Map<string, SpotMarketInfo>([
+      ['BTCUSDT', { price: 53_500, intradayRangePct: 4.5, trendBias: 'BEARISH' }],
+    ]);
+    const blockedByBearTrend = evaluatePolymarketOpportunity(
+      reachMarket,
+      bearSpot,
+      DEFAULT_POLYMARKET_CONFIG,
+      now,
+    );
+    expect(blockedByBearTrend.recommendedSide).toBe('HOLD');
+    expect(blockedByBearTrend.vetoReasons.some((r) => r.includes('BEARISH'))).toBe(true);
+
+    const bullSpot = new Map<string, SpotMarketInfo>([
+      ['BTCUSDT', { price: 53_500, intradayRangePct: 4.5, trendBias: 'BULLISH' }],
+    ]);
+    const allowedByBullTrend = evaluatePolymarketOpportunity(
+      reachMarket,
+      bullSpot,
+      DEFAULT_POLYMARKET_CONFIG,
+      now,
+    );
+    expect(allowedByBullTrend.recommendedSide).toBe('YES');
+
+    // 3. Anti-stacking: 2 actionable BTC strikes scanned across 2 cycles open at most 1 concurrent BTC position
+    const db = new BotDatabase(':memory:');
+    const btcMarket2 = makeRawMarket({
+      marketId: 'pm-btc-57k',
+      question: 'Will Bitcoin reach $57,500 in December?',
+      yesPrice: 0.2,
+      bestBid: 0.19,
+      bestAsk: 0.21,
+      endDate: new Date(now + 15 * 24 * 3_600_000).toISOString(),
+    });
+    const mockClient = {
+      fetchActiveMarkets: vi.fn().mockResolvedValue([reachMarket, btcMarket2]),
+      fetchOrderBook: vi.fn().mockResolvedValue(null),
+      fetchPriceHistory: vi.fn().mockResolvedValue([]),
+    } as unknown as PolymarketClient;
+    const mockStream = {
+      getAllTickers: () => [
+        {
+          symbol: 'BTCUSDT',
+          lastPrice: 53_500,
+          markPrice: 53_500,
+          indexPrice: 53_500,
+          priceChangePercent24h: 2.0,
+          high24h: 54_700,
+          low24h: 52_300,
+          volume24h: 10_000,
+          quoteVolume24h: 535_000_000,
+          fundingRate: 0.0001,
+          nextFundingTime: now + 3_600_000,
+          updatedAt: now,
+        },
+      ],
+    };
+
+    const pm = new PolymarketOrchestrator(
+      db,
+      mockStream as never,
+      mockClient,
+      () => 'BULLISH',
+    );
+    await pm.runScanCycle();
+    await pm.runScanCycle();
+    const snap = pm.getSnapshot();
+    expect(snap.positions).toHaveLength(1);
+    db.close();
+  });
 });
