@@ -354,11 +354,8 @@ export class BotDatabase {
       this.setSetting('migrated_sl_cooldown_90', true);
     }
 
-    const migratedCleanNews = this.getSetting<boolean>('migrated_clean_news_v3', false);
-    if (!migratedCleanNews) {
-      this.sanitizeStoredNews();
-      this.setSetting('migrated_clean_news_v3', true);
-    }
+    // Always sanitize stored news against updated Black Swan suppression rules on startup
+    this.sanitizeStoredNews();
 
     const fixedHypeAnomaly = this.getSetting<boolean>('migrated_fix_hype_anomaly_v1', false);
     if (!fixedHypeAnomaly) {
