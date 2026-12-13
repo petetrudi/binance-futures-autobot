@@ -288,13 +288,15 @@ describe('BotDatabase (node:sqlite)', () => {
       expect(migrated.getStrategyConfig().scannerTopN).toBe(12);
       expect(migrated.getStrategyConfig().minConfidence).toBe(80);
 
-      // Sniper dynamic 3x-10x portfolio guard sets 10x cap, 1.0% TIER_S budget, and max 2 concurrent slots
+      // Sniper dynamic 3x-10x portfolio guard sets 10x cap, 1.0% TIER_S budget, and max 3 concurrent slots
       expect(migrated.getRiskConfig().defaultLeverage).toBe(10);
       expect(migrated.getRiskConfig().riskPerTradePct).toBe(1.0);
-      expect(migrated.getRiskConfig().maxConcurrentPositions).toBe(2);
+      expect(migrated.getRiskConfig().maxConcurrentPositions).toBe(3);
       expect(migrated.getRiskConfig().maxSameDirectionPositions).toBe(2);
       expect(migrated.getRiskConfig().maxDailyLossPct).toBe(5);
       expect(migrated.getRiskConfig().symbolCooldownMinutes).toBe(90);
+      expect(migrated.getPmConfig().takeProfitPct).toBe(25);
+      expect(migrated.getPmConfig().stopLossPct).toBe(14);
 
       migrated.saveRiskConfig({ ...migrated.getRiskConfig(), defaultLeverage: 7 });
       migrated.close();

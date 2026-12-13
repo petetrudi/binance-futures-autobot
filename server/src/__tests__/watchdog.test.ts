@@ -171,4 +171,115 @@ describe('6-hour self-healing watchdog', () => {
       db.close();
     }
   });
+
+  it('prevents concurrent duplicate CLOSE_EMERGENCY / double-close execution on the same position', async () => {
+    const db = new BotDatabase(':memory:');
+    db.upsertPosition({
+      id: 'pos-race-1',
+      mode: 'PAPER',
+      symbol: 'ETHUSDT',
+      side: 'LONG',
+      status: 'OPEN',
+      entryPrice: 1_500,
+      markPrice: 1_490,
+      quantity: 0.2,
+      remainingQuantity: 0.2,
+      leverage: 5,
+      isolatedMargin: 60,
+      stopLoss: 1_450,
+      takeProfit1: 1_550,
+      takeProfit2: 1_585,
+      takeProfit3: 1_630,
+      tp1Hit: false,
+      tp2Hit: false,
+      trailingActive: false,
+      peakPrice: 1_510,
+      entryAtr: 20,
+      liquidationPrice: 1_210,
+      unrealizedPnl: -2,
+      realizedPnl: -0.15,
+      feesPaid: 0.15,
+      confidence: 77,
+      entryReasons: ['Trend'],
+      closeReason: null,
+      slOrderId: null,
+      tpOrderId: null,
+      openedAt: Date.now() - 120_000,
+      closedAt: null,
+    });
+
+    const mockClient = {
+      updateConfig: vi.fn(),
+      isSignedRateLimited: vi.fn().mockReturnValue(false),
+      getDefaultFilter: vi.fn(),
+    };
+    const mockStream = {
+      isConnected: vi.fn().mockReturnValue(true),
+      stop: vi.fn(),
+      start: vi.fn(),
+      getMarkPrice: vi.fn().mockReturnValue(1_490),
+    };
+    const mockTelegram = {
+      updateCredentials: vi.fn(),
+      sendAlert: vi.fn().mockResolvedValue(undefined),
+    };
+
+    const orchestrator = new BotOrchestrator(
+      db,
+      mockClient as never,
+      mockStream as never,
+      mockTelegram as never,
+      {
+        binanceApiKey: '',
+        binanceApiSecret: '',
+        binanceFapiBaseUrl: '',
+        binanceFwsBaseUrl: '',
+        geminiApiKey: '',
+        cryptoPanicApiKey: '',
+        telegramBotToken: '',
+        telegramChatId: '',
+      },
+      'PAPER',
+      false,
+    );
+
+    const brokerCloseSpy = vi.fn(async (pos) => {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      const closed = {
+        ...pos,
+        status: 'CLOSED' as const,
+        remainingQuantity: 0,
+        realizedPnl: -2.15,
+        closedAt: Date.now(),
+      };
+      db.upsertPosition(closed);
+      return closed;
+    });
+    (orchestrator as unknown as { broker: { closePosition: typeof brokerCloseSpy } }).broker.closePosition =
+      brokerCloseSpy;
+
+    try {
+      const openPos = db.getOpenPositions('PAPER')[0]!;
+      const closeFn = (
+        orchestrator as unknown as {
+          closePositionInternal: (
+            pos: typeof openPos,
+            action: 'CLOSE_EMERGENCY',
+            price: number,
+            reason: string,
+          ) => Promise<typeof openPos>;
+        }
+      ).closePositionInternal.bind(orchestrator);
+
+      await Promise.all([
+        closeFn(openPos, 'CLOSE_EMERGENCY', 1_490, 'Scanner emergency'),
+        closeFn(openPos, 'CLOSE_EMERGENCY', 1_490, 'Tick emergency'),
+      ]);
+
+      expect(brokerCloseSpy).toHaveBeenCalledTimes(1);
+      expect(db.getOpenPositions('PAPER')).toHaveLength(0);
+    } finally {
+      db.close();
+    }
+  });
 });

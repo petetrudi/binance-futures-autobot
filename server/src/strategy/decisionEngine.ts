@@ -282,17 +282,17 @@ export function evaluateSignal({
   const convictionTier: 'TIER_S' | 'TIER_A' | 'TIER_B' =
     fullMtfAligned &&
     (technical.regime === 'STRONG_TREND_UP' || technical.regime === 'STRONG_TREND_DOWN') &&
-    confidence >= 85 &&
-    technical.indicators15m.adx14 >= 28 &&
-    chop14 <= 45 &&
-    volRatio >= 1.35 &&
+    confidence >= 83 &&
+    technical.indicators15m.adx14 >= 26 &&
+    chop14 <= 48 &&
+    volRatio >= 1.25 &&
     btcAligned
       ? 'TIER_S'
       : fullMtfAligned &&
-          confidence >= 80 &&
-          technical.indicators15m.adx14 >= 25 &&
-          chop14 <= 50 &&
-          volRatio >= 1.2
+          confidence >= 78 &&
+          technical.indicators15m.adx14 >= 24 &&
+          chop14 <= 52 &&
+          volRatio >= 1.15
         ? 'TIER_A'
         : 'TIER_B';
 

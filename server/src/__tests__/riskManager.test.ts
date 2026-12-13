@@ -107,7 +107,7 @@ function makeOpenPosition(symbol: string, side: 'LONG' | 'SHORT' = 'LONG'): Posi
 describe('Risk management engine', () => {
   it('sizes position by riskPerTradePct and stop-loss distance', () => {
     const res = evaluateRisk({
-      signal: makeSignal(),
+      signal: makeSignal({ confidence: 76 }),
       account: makeAccount(),
       openPositions: [],
       symbolFilter: SOL_FILTER,
@@ -118,7 +118,7 @@ describe('Risk management engine', () => {
     });
 
     // Working capital cap = 500 USDT.
-    // Signal confidence 78 (< 80) resolves to TIER_B (0.50x risk = $2.50, 5x isolated).
+    // Signal confidence 76 (< 78) resolves to TIER_B (0.50x risk = $2.50, 5x isolated).
     // SL distance = 3/150 = 2%. Desired notional = 2.50 / 0.02 = 125 USDT.
     // Max margin = 10% of 500 = 50 USDT; at 5x max notional = 250 USDT => qty = 125/150 = 0.8 SOL.
     expect(res.approved).toBe(true);
@@ -267,11 +267,13 @@ describe('Risk management engine', () => {
   it('scales dynamic leverage 3x-10x by conviction tier, SL distance, liquidity, user cap, and enforces daily SL guard', () => {
     const now = Date.now();
 
-    // 1. TIER_S with tight SL <= 2.5% and >= $30M 24h volume -> full 10x leverage and 1.0x risk
+    // 1. Calibrated TIER_S (confidence 83, adx 26, chop 48, vol 1.25) with tight SL <= 2.5% -> 10x leverage and 1.0x risk
     const tierS = evaluateRisk({
       signal: makeSignal({
-        convictionTier: 'TIER_S',
-        confidence: 87,
+        confidence: 83,
+        adx14: 26,
+        choppiness14: 48,
+        volumeRatio: 1.25,
         entryPrice: 150,
         stopLoss: 147, // 2.0% SL
         quoteVolume24h: 120_000_000,
@@ -308,11 +310,12 @@ describe('Risk management engine', () => {
     expect(tierSWideSl.approved).toBe(true);
     expect(tierSWideSl.leverage).toBe(7);
 
-    // 3. TIER_A with SL <= 3.2% -> 7x leverage and 0.75x risk (~$3.75)
+    // 3. Calibrated TIER_A (confidence 78, adx 24, chop 52) with SL <= 3.2% -> 7x leverage and 0.75x risk (~$3.75)
     const tierA = evaluateRisk({
       signal: makeSignal({
-        convictionTier: 'TIER_A',
-        confidence: 82,
+        confidence: 78,
+        adx14: 24,
+        choppiness14: 52,
         entryPrice: 150,
         stopLoss: 147,
       }),

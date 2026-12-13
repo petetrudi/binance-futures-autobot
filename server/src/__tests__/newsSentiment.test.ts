@@ -121,6 +121,19 @@ describe('News fetcher and sentiment intelligence', () => {
       'Policy review discusses how past exchange incidents shaped compliance standards.',
     );
     expect(fatfPolicyReflection.isBlackSwan).toBe(false);
+
+    const plannedQuantumUpgrade = analyzeArticleLexicon(
+      'Bybit targets September 2027 for security upgrade against future quantum attacks',
+      'Exchange outlines long-term post-quantum cryptography roadmap.',
+    );
+    expect(plannedQuantumUpgrade.isBlackSwan).toBe(false);
+
+    const minorDefiHack = analyzeArticleLexicon(
+      'DeFi protocol collected $2.68 million in fees as a hack wiped out $9.9 million in its deposits',
+      'Small unnamed decentralized lending pool suffered an exploit before pausing contracts.',
+    );
+    expect(minorDefiHack.isBlackSwan).toBe(false);
+    expect(minorDefiHack.impact).not.toBe('CRITICAL');
   });
 
   it('aggregates coin-specific and macro news with exponential time decay', () => {
@@ -292,6 +305,24 @@ describe('News fetcher and sentiment intelligence', () => {
                 isBlackSwan: true,
                 summary: 'CRITICAL RISK: Cloudflare stock slides on FUD',
               },
+              {
+                index: 3,
+                symbols: ['MARKET'],
+                sentiment: 'BEARISH',
+                score: -80,
+                impact: 'CRITICAL',
+                isBlackSwan: true,
+                summary: 'CRITICAL RISK: Bybit quantum upgrade',
+              },
+              {
+                index: 4,
+                symbols: ['MARKET'],
+                sentiment: 'BEARISH',
+                score: -80,
+                impact: 'CRITICAL',
+                isBlackSwan: true,
+                summary: 'CRITICAL RISK: DeFi protocol $9.9 million hack',
+              },
             ],
           }),
         }),
@@ -323,6 +354,22 @@ describe('News fetcher and sentiment intelligence', () => {
           publishedAt: now,
           summarySourceText: 'Equity market commentary on infrastructure stock.',
         },
+        {
+          urlHash: 'u-quantum',
+          source: 'CoinDesk',
+          title: 'Bybit targets September 2027 for security upgrade against future quantum attacks',
+          url: 'https://example.com/quantum',
+          publishedAt: now,
+          summarySourceText: 'Long-term security roadmap for post-quantum keys.',
+        },
+        {
+          urlHash: 'u-minordefi',
+          source: 'Decrypt',
+          title: 'DeFi protocol collected $2.68 million in fees as a hack wiped out $9.9 million in its deposits',
+          url: 'https://example.com/minordefi',
+          publishedAt: now,
+          summarySourceText: 'Unnamed DeFi pool lost $9.9M in deposits.',
+        },
       ],
       { geminiClient: geminiFalseBsClient as never, model: 'gemini-3.8-flash' },
     );
@@ -334,6 +381,10 @@ describe('News fetcher and sentiment intelligence', () => {
     expect(filteredAi[1].score).toBe(0);
     expect(filteredAi[2].isBlackSwan).toBe(false);
     expect(filteredAi[2].score).toBe(0);
+    expect(filteredAi[3].isBlackSwan).toBe(false);
+    expect(filteredAi[3].score).toBe(0);
+    expect(filteredAi[4].isBlackSwan).toBe(false);
+    expect(filteredAi[4].score).toBe(0);
   });
 
   it('filters out off-topic non-crypto articles while retaining crypto and macro catalysts', () => {

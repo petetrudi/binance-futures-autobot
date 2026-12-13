@@ -661,6 +661,35 @@ export class BotDatabase {
         )
         .run(500, 500, now);
     }
+
+    const migratedCycle8TuningV6 = this.getSetting<boolean>('migrated_cycle8_tuning_v6', false);
+    if (!migratedCycle8TuningV6) {
+      const latestRisk = this.getSetting<Partial<RiskConfig>>('risk_config', {});
+      if (latestRisk.maxConcurrentPositions !== undefined && latestRisk.maxConcurrentPositions > 3) {
+        this.saveRiskConfig({
+          ...DEFAULT_RISK_CONFIG,
+          ...latestRisk,
+          maxConcurrentPositions: 3,
+        });
+      }
+
+      const latestPmConfig = this.getSetting<Partial<PolymarketConfig>>('polymarket_config', {});
+      this.savePmConfig({
+        ...DEFAULT_POLYMARKET_CONFIG,
+        ...latestPmConfig,
+        takeProfitPct: DEFAULT_POLYMARKET_CONFIG.takeProfitPct,
+        stopLossPct: DEFAULT_POLYMARKET_CONFIG.stopLossPct,
+      });
+
+      const pmTradesCountRow = this.db
+        .prepare('SELECT COUNT(*) AS cnt FROM pm_trades')
+        .get() as { cnt: number };
+      if ((pmTradesCountRow?.cnt ?? 0) > 0) {
+        this.resetPmPaperAccount(500);
+      }
+
+      this.setSetting('migrated_cycle8_tuning_v6', true);
+    }
   }
 
   private ensureSetting<T>(key: string, value: T, now: number): void {
@@ -732,6 +761,21 @@ export class BotDatabase {
 
   savePinRecord(record: StoredPinRecord): void {
     this.setSetting('dashboard_pin', record);
+  }
+
+  getGeminiCallTimestamps(): number[] {
+    const raw = this.getSetting<number[]>('gemini_call_timestamps', []);
+    if (!Array.isArray(raw)) return [];
+    const cutoff = Date.now() - 24 * 3_600_000;
+    return raw.filter((ts) => typeof ts === 'number' && Number.isFinite(ts) && ts >= cutoff);
+  }
+
+  saveGeminiCallTimestamps(timestamps: number[]): void {
+    const cutoff = Date.now() - 24 * 3_600_000;
+    const pruned = timestamps.filter(
+      (ts) => typeof ts === 'number' && Number.isFinite(ts) && ts >= cutoff,
+    );
+    this.setSetting('gemini_call_timestamps', pruned);
   }
 
   getPaperAccount(): PaperAccountRow {

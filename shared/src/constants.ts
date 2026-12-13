@@ -4,7 +4,7 @@ export const DEFAULT_RISK_CONFIG: RiskConfig = {
   defaultLeverage: 10,
   riskPerTradePct: 1.0,
   maxMarginPerTradePct: 10,
-  maxConcurrentPositions: 2,
+  maxConcurrentPositions: 3,
   maxSameDirectionPositions: 2,
   maxDailyLossPct: 5,
   symbolCooldownMinutes: 90,
@@ -52,7 +52,7 @@ export const DEFAULT_POLYMARKET_CONFIG: PolymarketConfig = {
   minLiquidityUsdt: 10_000,
   minVolume24hUsdt: 5_000,
   maxSpreadPct: 4,
-  takeProfitPct: 18,
-  stopLossPct: 22,
+  takeProfitPct: 25,
+  stopLossPct: 14,
   scanIntervalSeconds: 90,
 };

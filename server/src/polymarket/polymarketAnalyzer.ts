@@ -340,9 +340,19 @@ export function evaluatePolymarketOpportunity(
           );
         }
 
-        if (entryCost < 0.12 || entryCost > 0.88) {
+        if ((parsed.direction === 'REACH' || parsed.direction === 'DIP') && hoursToExpiry < 72) {
+          const strikeDistPct =
+            (Math.abs(parsed.strikePrice - spotInfo.price) / spotInfo.price) * 100;
+          if (strikeDistPct < 6) {
+            vetoReasons.push(
+              `Short-term ${parsed.direction} (<72h) within ${strikeDistPct.toFixed(1)}% of spot is too whipsaw-prone`,
+            );
+          }
+        }
+
+        if (entryCost < 0.2 || entryCost > 0.75) {
           vetoReasons.push(
-            `Contract price $${entryCost.toFixed(2)} outside 0.12–0.88 trade zone`,
+            `Contract price $${entryCost.toFixed(2)} outside 0.20–0.75 positive-R:R trade zone`,
           );
         }
         if (bestEdge < config.minEdgePct) {
@@ -360,41 +370,41 @@ export function evaluatePolymarketOpportunity(
     const metrics = computeHistoryMetrics(orderflowCtx.history, raw.yesPrice);
     const imb = bidAskImbalance ?? 1;
 
-    if (metrics.range24hPct >= 8) {
+    if (metrics.range24hPct >= 5) {
       strategyType = 'EVENT_VOLATILITY';
     }
 
     let candidateSide: PolymarketOutcomeSide | null = null;
     let candidateEdge = 0;
 
-    if (metrics.priceChange1hPct >= 5 && imb >= 2.2) {
+    if (metrics.priceChange1hPct >= 3 && imb >= 1.7) {
       candidateSide = 'YES';
-      candidateEdge = Math.min(25, metrics.priceChange1hPct + (imb - 1.5) * 3);
+      candidateEdge = Math.min(25, metrics.priceChange1hPct * 1.4 + (imb - 1.2) * 4);
       reasons.push(
         `Orderflow breakout: YES +${metrics.priceChange1hPct.toFixed(1)}pp (1h) with ${imb.toFixed(1)}x bid depth`,
       );
-    } else if (metrics.priceChange1hPct <= -5 && imb <= 0.45) {
+    } else if (metrics.priceChange1hPct <= -3 && imb <= 0.6) {
       candidateSide = 'NO';
       candidateEdge = Math.min(
         25,
-        Math.abs(metrics.priceChange1hPct) + (1 / Math.max(imb, 0.1) - 1.5) * 2.5,
+        Math.abs(metrics.priceChange1hPct) * 1.4 + (1 / Math.max(imb, 0.15) - 1.2) * 3.5,
       );
       reasons.push(
         `Orderflow breakdown: YES ${metrics.priceChange1hPct.toFixed(1)}pp (1h) with heavy ask pressure (${imb.toFixed(2)}x)`,
       );
-    } else if (metrics.range24hPct >= 10 && metrics.devFrom6hMeanPct >= 12 && imb <= 1.2) {
+    } else if (metrics.range24hPct >= 7 && metrics.devFrom6hMeanPct >= 8 && imb <= 1.25) {
       candidateSide = 'NO';
-      candidateEdge = Math.min(22, metrics.devFrom6hMeanPct * 0.75);
+      candidateEdge = Math.min(22, metrics.devFrom6hMeanPct * 0.85);
       reasons.push(
         `Overreaction fade: YES +${metrics.devFrom6hMeanPct.toFixed(1)}pp above 6h mean without bid support`,
       );
-    } else if (metrics.range24hPct >= 10 && metrics.devFrom6hMeanPct <= -12 && imb >= 0.85) {
+    } else if (metrics.range24hPct >= 7 && metrics.devFrom6hMeanPct <= -8 && imb >= 0.8) {
       candidateSide = 'YES';
-      candidateEdge = Math.min(22, Math.abs(metrics.devFrom6hMeanPct) * 0.75);
+      candidateEdge = Math.min(22, Math.abs(metrics.devFrom6hMeanPct) * 0.85);
       reasons.push(
         `Panic fade: YES ${metrics.devFrom6hMeanPct.toFixed(1)}pp below 6h mean with stabilizing book`,
       );
-    } else if (metrics.range24hPct >= 8) {
+    } else if (metrics.range24hPct >= 5) {
       reasons.push(
         `Volatile ${metrics.range24hPct.toFixed(1)}pp 24h range (1h ${metrics.priceChange1hPct >= 0 ? '+' : ''}${metrics.priceChange1hPct.toFixed(1)}pp, book ${imb.toFixed(2)}x)`,
       );
@@ -403,9 +413,9 @@ export function evaluatePolymarketOpportunity(
     if (candidateSide !== null) {
       edgePct = Number(candidateEdge.toFixed(2));
       const entryCost = candidateSide === 'YES' ? yesAsk : noAsk;
-      if (entryCost < 0.15 || entryCost > 0.85) {
+      if (entryCost < 0.18 || entryCost > 0.78) {
         vetoReasons.push(
-          `Event contract price $${entryCost.toFixed(2)} outside 0.15–0.85 trade zone`,
+          `Event contract price $${entryCost.toFixed(2)} outside 0.18–0.78 positive-R:R trade zone`,
         );
       }
       if (candidateEdge < config.minEdgePct) {

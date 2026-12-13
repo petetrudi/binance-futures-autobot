@@ -283,15 +283,29 @@ describe('Decision fusion engine', () => {
 
     const tierA = evaluateSignal({
       technical: makeTechnical({
-        technicalScore: 78,
-        indicators15m: { ...base.indicators15m, adx14: 26, choppiness14: 48, volumeRatio: 1.25 },
+        technicalScore: 75,
+        indicators15m: { ...base.indicators15m, adx14: 24, choppiness14: 52, volumeRatio: 1.15 },
       }),
       newsContext: makeNews({ newsScore: 0, dominantSentiment: 'NEUTRAL' }),
       btcChange1hPct: 0.2,
       strategyConfig: DEFAULT_STRATEGY_CONFIG,
     });
     expect(tierA.action).toBe('LONG');
+    expect(tierA.confidence).toBeGreaterThanOrEqual(78);
     expect(tierA.convictionTier).toBe('TIER_A');
+
+    const tierSCalibrated = evaluateSignal({
+      technical: makeTechnical({
+        technicalScore: 80,
+        indicators15m: { ...base.indicators15m, adx14: 26, choppiness14: 48, volumeRatio: 1.25 },
+      }),
+      newsContext: makeNews({ newsScore: 0, dominantSentiment: 'NEUTRAL' }),
+      btcChange1hPct: 0.2,
+      strategyConfig: DEFAULT_STRATEGY_CONFIG,
+    });
+    expect(tierSCalibrated.action).toBe('LONG');
+    expect(tierSCalibrated.confidence).toBeGreaterThanOrEqual(83);
+    expect(tierSCalibrated.convictionTier).toBe('TIER_S');
 
     const tierB = evaluateSignal({
       technical: makeTechnical({

@@ -239,22 +239,31 @@ export class PolymarketOrchestrator {
         }),
       );
 
-      // Enrich top actionable markets + volatile/watched event candidates with live CLOB /book + /prices-history
+      // Enrich top actionable markets + watched + highest-volume non-crypto/event candidates with live CLOB /book + /prices-history
       const enrichIds = new Set<string>();
       for (const m of evaluated) {
         if (m.recommendedSide !== 'HOLD') enrichIds.add(m.marketId);
-        if (enrichIds.size >= 5) break;
+        if (enrichIds.size >= 6) break;
       }
       for (const m of evaluated) {
-        if (enrichIds.size >= 10) break;
-        const isWatched = watchedIds.has(m.marketId);
-        const midRange = m.yesPrice >= 0.12 && m.yesPrice <= 0.88;
-        if (
-          isWatched ||
-          (m.strategyType === 'MARKET_WATCH' && midRange && m.liquidity >= config.minLiquidityUsdt)
-        ) {
+        if (enrichIds.size >= 20) break;
+        if (watchedIds.has(m.marketId)) {
           enrichIds.add(m.marketId);
         }
+      }
+      const eventCandidates = evaluated
+        .filter(
+          (m) =>
+            !enrichIds.has(m.marketId) &&
+            m.strategyType === 'MARKET_WATCH' &&
+            m.yesPrice >= 0.15 &&
+            m.yesPrice <= 0.85 &&
+            m.liquidity >= config.minLiquidityUsdt,
+        )
+        .sort((a, b) => b.volume24hr - a.volume24hr);
+      for (const m of eventCandidates) {
+        if (enrichIds.size >= 20) break;
+        enrichIds.add(m.marketId);
       }
 
       await Promise.all(

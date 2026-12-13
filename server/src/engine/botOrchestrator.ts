@@ -55,6 +55,8 @@ import type { TelegramNotifier } from '../notifications/telegramNotifier.js';
 import { evaluateCorrelationPacing, evaluateRisk } from '../risk/riskManager.js';
 import { evaluateSignal } from '../strategy/decisionEngine.js';
 
+const GEMINI_MAX_DAILY_CALLS = 16;
+
 export interface RuntimeCredentials {
   binanceApiKey: string;
   binanceApiSecret: string;
@@ -86,6 +88,8 @@ export class BotOrchestrator extends EventEmitter {
   private lastNewsRefreshAt: number | null = null;
   private geminiCooldownUntilMs = 0;
   private lastGeminiBatchAt = 0;
+  private geminiCallTimestamps: number[] = [];
+  private closingPositionIds = new Set<string>();
   private scannerSkipWarnAt = new Map<string, number>();
   private marginCooldownUntil = new Map<string, number>();
   private static readonly MARGIN_RETRY_COOLDOWN_MS = 60 * 60_000;
@@ -122,6 +126,7 @@ export class BotOrchestrator extends EventEmitter {
     this.liveConfirmed = liveConfirmed;
     this.riskConfig = db.getRiskConfig();
     this.strategyConfig = db.getStrategyConfig();
+    this.geminiCallTimestamps = db.getGeminiCallTimestamps();
 
     const storedMode = envModeOverride ?? db.getTradingMode();
     if (
@@ -285,15 +290,22 @@ export class BotOrchestrator extends EventEmitter {
         const hasUrgent = batch.some((item) =>
           isUrgentCryptoCatalyst(item.title, item.summarySourceText),
         );
-        // Hard spacing floor fits safely under Free Tier 20 RPD (~1 call / 75m, or 25m for urgent catalysts)
-        const spacingMs = hasUrgent ? 25 * 60_000 : 75 * 60_000;
+        this.geminiCallTimestamps = this.geminiCallTimestamps.filter(
+          (ts) => now - ts < 24 * 3_600_000,
+        );
+        const dailyCapReached = this.geminiCallTimestamps.length >= GEMINI_MAX_DAILY_CALLS;
+        // Hard spacing + 24h rolling cap fits safely under Free Tier 20 RPD
+        const spacingMs = hasUrgent ? 35 * 60_000 : 90 * 60_000;
         const useGemini =
           hasGeminiKey &&
           !inCooldown &&
+          !dailyCapReached &&
           now - this.lastGeminiBatchAt >= spacingMs;
 
         if (useGemini) {
           this.lastGeminiBatchAt = now;
+          this.geminiCallTimestamps.push(now);
+          this.db.saveGeminiCallTimestamps(this.geminiCallTimestamps);
         }
 
         const aiErrors: string[] = [];
@@ -337,6 +349,7 @@ export class BotOrchestrator extends EventEmitter {
           if (aiCount === 0) {
             if (!hasGeminiKey) aiSuffix = ' (GEMINI_API_KEY unset)';
             else if (inCooldown || aiErrors.length > 0) aiSuffix = ' (Gemini rate-limit cooldown)';
+            else if (dailyCapReached) aiSuffix = ' (Gemini 16/24h quota cap)';
             else if (!useGemini) aiSuffix = ' (Lexicon quota saver)';
           }
           this.log(
@@ -701,28 +714,43 @@ export class BotOrchestrator extends EventEmitter {
     price: number,
     reason: string,
   ): Promise<Position> {
-    const closed = await this.broker.closePosition(
-      position,
-      action,
-      price,
-      this.riskConfig,
-      reason,
-    );
-    const level: LogLevel = closed.realizedPnl >= 0 ? 'SUCCESS' : 'WARN';
-    this.log(
-      level,
-      'Position',
-      `Closed ${closed.side} ${closed.symbol} (${action}): PnL ${closed.realizedPnl >= 0 ? '+' : ''}${closed.realizedPnl.toFixed(2)} USDT`,
-      { positionId: closed.id, reason },
-    );
-    void this.telegram.sendAlert(`CLOSE ${closed.side} ${closed.symbol}`, [
-      `Action: ${action}`,
-      `Exit Price: ${price}`,
-      `Realized PnL: ${closed.realizedPnl >= 0 ? '+' : ''}${closed.realizedPnl.toFixed(2)} USDT`,
-      `Reason: ${reason}`,
-    ]);
-    this.emitSnapshotUpdate();
-    return closed;
+    if (this.closingPositionIds.has(position.id)) {
+      return position;
+    }
+    const stillOpen = this.db
+      .getOpenPositions(this.mode)
+      .find((p) => p.id === position.id);
+    if (!stillOpen) {
+      return position;
+    }
+
+    this.closingPositionIds.add(position.id);
+    try {
+      const closed = await this.broker.closePosition(
+        stillOpen,
+        action,
+        price,
+        this.riskConfig,
+        reason,
+      );
+      const level: LogLevel = closed.realizedPnl >= 0 ? 'SUCCESS' : 'WARN';
+      this.log(
+        level,
+        'Position',
+        `Closed ${closed.side} ${closed.symbol} (${action}): PnL ${closed.realizedPnl >= 0 ? '+' : ''}${closed.realizedPnl.toFixed(2)} USDT`,
+        { positionId: closed.id, reason },
+      );
+      void this.telegram.sendAlert(`CLOSE ${closed.side} ${closed.symbol}`, [
+        `Action: ${action}`,
+        `Exit Price: ${price}`,
+        `Realized PnL: ${closed.realizedPnl >= 0 ? '+' : ''}${closed.realizedPnl.toFixed(2)} USDT`,
+        `Reason: ${reason}`,
+      ]);
+      this.emitSnapshotUpdate();
+      return closed;
+    } finally {
+      this.closingPositionIds.delete(position.id);
+    }
   }
 
   async monitorPositionsTick(): Promise<void> {

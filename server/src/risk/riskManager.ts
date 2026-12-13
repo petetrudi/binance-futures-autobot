@@ -67,16 +67,16 @@ function inferConvictionTier(signal: TradeSignal): ConvictionTier {
   }
   const isStrongTrend =
     signal.regime === 'STRONG_TREND_UP' || signal.regime === 'STRONG_TREND_DOWN';
-  const adxOkS = signal.adx14 === undefined || signal.adx14 >= 28;
-  const chopOkS = signal.choppiness14 === undefined || signal.choppiness14 <= 45;
-  const volOkS = signal.volumeRatio === undefined || signal.volumeRatio >= 1.35;
+  const adxOkS = signal.adx14 === undefined || signal.adx14 >= 26;
+  const chopOkS = signal.choppiness14 === undefined || signal.choppiness14 <= 48;
+  const volOkS = signal.volumeRatio === undefined || signal.volumeRatio >= 1.25;
   const btcOkS = signal.btcAligned !== false;
-  if (isStrongTrend && signal.confidence >= 85 && adxOkS && chopOkS && volOkS && btcOkS) {
+  if (isStrongTrend && signal.confidence >= 83 && adxOkS && chopOkS && volOkS && btcOkS) {
     return 'TIER_S';
   }
-  const adxOkA = signal.adx14 === undefined || signal.adx14 >= 25;
-  const chopOkA = signal.choppiness14 === undefined || signal.choppiness14 <= 50;
-  if (isStrongTrend && signal.confidence >= 80 && adxOkA && chopOkA) {
+  const adxOkA = signal.adx14 === undefined || signal.adx14 >= 24;
+  const chopOkA = signal.choppiness14 === undefined || signal.choppiness14 <= 52;
+  if (isStrongTrend && signal.confidence >= 78 && adxOkA && chopOkA) {
     return 'TIER_A';
   }
   return 'TIER_B';

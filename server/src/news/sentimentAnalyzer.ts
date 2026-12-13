@@ -52,6 +52,57 @@ const CORPORATE_RANSOM_PATTERN =
 const CRYPTO_INFRASTRUCTURE_TARGET_PATTERN =
   /\b(?:crypto(?:currency)?[\s-]*exchange|defi|protocol|bridge|smart[\s-]?contract|hot[\s-]?wallet|liquidity[\s-]?pool|dex|cex|binance|coinbase|bybit|okx|kraken|hyperliquid|bitget)\b/i;
 
+const PLANNED_SECURITY_UPGRADE_PATTERN =
+  /\b(?:security\s+(?:upgrade|roadmap|enhancement|overhaul)|quantum[\s-]*(?:attacks?|threats?|computing|resistan(?:t|ce)|proof|defense|security)|post[\s-]?quantum|future\s+(?:quantum\s+)?(?:attacks?|threats?|risks?)|prepar(?:e|es|ing)\s+(?:for|against)\s+future|targets?\s+(?:january|february|march|april|may|june|july|august|september|october|november|december|\d{4})[\s\S]{0,60}\b(?:upgrade|security|defense|protect(?:ion)?))\b/i;
+
+const MAJOR_SYSTEMIC_ENTITY_PATTERN =
+  /\b(?:binance|coinbase|bybit|okx|kraken|bitget|upbit|robinhood|tether|usdt|circle|usdc|ethena|usde|bitcoin|btc|ethereum|eth|solana|sol|ripple|xrp|hyperliquid|sec\s+sues|cftc\s+sues)\b/i;
+
+/**
+ * Extracts the largest USD dollar figure expressed in millions from article text, or null if none found.
+ */
+export function extractMaxMentionedUsdMillions(text: string): number | null {
+  const re = /\$\s*([\d,]+(?:\.\d+)?)\s*(billion|million|bn|mn|b|m|k)?\b/gi;
+  let maxM: number | null = null;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(text)) !== null) {
+    const raw = Number(match[1].replace(/,/g, ''));
+    if (!Number.isFinite(raw) || raw <= 0) continue;
+    const unit = (match[2] ?? '').toLowerCase();
+    let valM: number;
+    if (unit === 'billion' || unit === 'bn' || unit === 'b') {
+      valM = raw * 1000;
+    } else if (unit === 'million' || unit === 'mn' || unit === 'm') {
+      valM = raw;
+    } else if (unit === 'k') {
+      valM = raw / 1000;
+    } else {
+      valM = raw / 1_000_000;
+    }
+    if (maxM === null || valM > maxM) {
+      maxM = valM;
+    }
+  }
+  return maxM;
+}
+
+/**
+ * Returns true when an exploit headline mentions only a small (< $50M) unnamed protocol without systemic entities.
+ */
+export function isMinorUnnamedDefiHack(title: string, body = ''): boolean {
+  const text = `${title}. ${body}`.trim();
+  if (ACTIVE_CRISIS_PATTERNS.some((pat) => pat.test(text))) {
+    return false;
+  }
+  if (MAJOR_SYSTEMIC_ENTITY_PATTERN.test(text)) {
+    return false;
+  }
+  const detected = detectAffectedSymbols(text);
+  const onlyMarket = detected.length > 0 && detected.every((s) => s === 'MARKET');
+  const maxUsdM = extractMaxMentionedUsdMillions(text);
+  return onlyMarket && maxUsdM !== null && maxUsdM < 50;
+}
+
 export function hasBlackSwanTriggerKeyword(title: string, body = ''): boolean {
   const text = `${title}. ${body}`.trim();
   return (
@@ -62,11 +113,16 @@ export function hasBlackSwanTriggerKeyword(title: string, body = ''): boolean {
 
 /**
  * Returns true when a headline/summary is negated, recovered/returned, retrospective/legal,
- * corporate ransomware extortion, or a non-crisis cybersecurity benchmark rather than an active crypto Black Swan.
+ * planned future security upgrade, minor unnamed DeFi hack (< $50M), corporate ransomware extortion,
+ * or a non-crisis cybersecurity benchmark rather than an active systemic crypto Black Swan.
  */
 export function shouldSuppressBlackSwan(title: string, body = ''): boolean {
   const text = `${title}. ${body}`.trim();
-  if (NEGATION_PATTERN.test(text) || NON_CRISIS_CYBER_TEST_PATTERN.test(text)) {
+  if (
+    NEGATION_PATTERN.test(text) ||
+    NON_CRISIS_CYBER_TEST_PATTERN.test(text) ||
+    PLANNED_SECURITY_UPGRADE_PATTERN.test(text)
+  ) {
     return true;
   }
   const hasActiveCrisis = ACTIVE_CRISIS_PATTERNS.some((pat) => pat.test(text));
@@ -77,6 +133,9 @@ export function shouldSuppressBlackSwan(title: string, body = ''): boolean {
     CORPORATE_RANSOM_PATTERN.test(text) &&
     !CRYPTO_INFRASTRUCTURE_TARGET_PATTERN.test(text)
   ) {
+    return true;
+  }
+  if (isMinorUnnamedDefiHack(title, body)) {
     return true;
   }
   return (
@@ -171,13 +230,18 @@ export function analyzeArticleLexicon(title: string, body: string): LexiconResul
     score = Math.min(score - 70, -80);
   }
 
+  const minorDefiSuppressed = rawBlackSwan && isMinorUnnamedDefiHack(title, body);
+  if (minorDefiSuppressed && score < -30) {
+    score = -30;
+  }
+
   score = clamp(Math.round(score), -100, 100);
   const sentiment: SentimentLabel =
     score >= 15 ? 'BULLISH' : score <= -15 ? 'BEARISH' : 'NEUTRAL';
 
   let impact: NewsImpact = 'LOW';
   if (isBlackSwan) impact = 'CRITICAL';
-  else if (Math.abs(score) >= 45) impact = 'HIGH';
+  else if (Math.abs(score) >= 45 && !minorDefiSuppressed) impact = 'HIGH';
   else if (Math.abs(score) >= 20) impact = 'MEDIUM';
 
   const summary =
@@ -300,7 +364,7 @@ export async function analyzeArticlesBatch(
         model: options.model || 'gemini-3.8-flash',
         store: false,
         system_instruction:
-          'You are an institutional crypto futures quantitative analyst. Score each news item for short-to-intraday Binance USD-M Futures impact (-100 extreme bearish to +100 extreme bullish). Map coins to Binance perpetual symbols like BTCUSDT, ETHUSDT, SOLUSDT, 1000PEPEUSDT, or MARKET for macro/Fed/SEC/market-wide news. Flag isBlackSwan=true only for active, unrecovered verified crypto exchange/protocol hacks, exploits, delistings, insolvency, or sudden severe trading halts; never flag Black Swan for recovered/returned funds, legal settlements, restored services, retrospectives, corporate data breaches/ransomware demands paid in crypto, or non-crypto AI/cybersecurity tests.',
+          'You are an institutional crypto futures quantitative analyst. Score each news item for short-to-intraday Binance USD-M Futures impact (-100 extreme bearish to +100 extreme bullish). Map coins to Binance perpetual symbols like BTCUSDT, ETHUSDT, SOLUSDT, 1000PEPEUSDT, or MARKET for macro/Fed/SEC/market-wide news. Flag isBlackSwan=true only for active, unrecovered verified crypto major exchange/systemic protocol hacks, exploits, delistings, insolvency, or sudden severe trading halts; never flag Black Swan for planned/future security upgrades (e.g. post-quantum defense roadmaps), minor (<$50M) unnamed DeFi protocol exploits, recovered/returned funds, legal settlements, restored services, retrospectives, corporate data breaches/ransomware demands paid in crypto, or non-crypto AI/cybersecurity tests.',
         input: JSON.stringify(payload),
         response_format: {
           type: 'text',

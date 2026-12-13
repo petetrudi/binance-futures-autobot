@@ -139,7 +139,41 @@ describe('Polymarket Prediction Bot (Tahap 1)', () => {
     expect(lotteryVeto.recommendedSide).toBe('HOLD');
     expect(lotteryVeto.vetoReasons.length).toBeGreaterThan(0);
 
-    // 4. Pair arbitrage: YES ask 0.48 + NO ask (= 1 - bestBid 0.54 = 0.46) = 0.94 (< 0.985) -> BOTH
+    // 4. Positive R:R trade zone ($0.20-$0.75) rejects overpriced $0.84 contracts, and short-term <72h near-spot REACH/DIP (<6%) is vetoed
+    const expensiveVeto = evaluatePolymarketOpportunity(
+      makeRawMarket({
+        marketId: 'pm-exp',
+        question: 'Will Bitcoin be above $44,000 in 5 days?',
+        yesPrice: 0.83,
+        bestBid: 0.82,
+        bestAsk: 0.84,
+        endDate: new Date(now + 120 * 3_600_000).toISOString(),
+      }),
+      spots,
+      DEFAULT_POLYMARKET_CONFIG,
+      now,
+    );
+    expect(expensiveVeto.recommendedSide).toBe('HOLD');
+    expect(expensiveVeto.vetoReasons.some((r) => r.includes('0.20–0.75'))).toBe(true);
+
+    const shortWhipsawReachVeto = evaluatePolymarketOpportunity(
+      makeRawMarket({
+        marketId: 'pm-short-reach',
+        question: 'Will Bitcoin reach $54,000 in 2 days?',
+        yesPrice: 0.65,
+        noPrice: 0.35,
+        bestBid: 0.64,
+        bestAsk: 0.66,
+        endDate: new Date(now + 48 * 3_600_000).toISOString(),
+      }),
+      spots,
+      DEFAULT_POLYMARKET_CONFIG,
+      now,
+    );
+    expect(shortWhipsawReachVeto.recommendedSide).toBe('HOLD');
+    expect(shortWhipsawReachVeto.vetoReasons.some((r) => r.includes('whipsaw-prone'))).toBe(true);
+
+    // 5. Pair arbitrage: YES ask 0.48 + NO ask (= 1 - bestBid 0.54 = 0.46) = 0.94 (< 0.985) -> BOTH
     const arb = evaluatePolymarketOpportunity(
       makeRawMarket({
         question: 'Will the Fed cut rates in December?',
@@ -228,34 +262,37 @@ describe('Polymarket Prediction Bot (Tahap 1)', () => {
     const now = Date.now();
     const emptySpots = new Map<string, SpotMarketInfo>();
 
-    // 1. Orderflow breakout YES (+7pp in 1h with 2.8x bid depth dominance)
+    expect(DEFAULT_POLYMARKET_CONFIG.takeProfitPct).toBe(25);
+    expect(DEFAULT_POLYMARKET_CONFIG.stopLossPct).toBe(14);
+
+    // 1. Calibrated orderflow breakout YES (+3.5pp in 1h with 1.8x bid depth dominance)
     const breakoutHistory = [
-      ...Array.from({ length: 16 }, (_, i) => ({ t: now - (20 - i) * 900_000, p: 0.42 })),
-      { t: now - 3 * 900_000, p: 0.43 },
-      { t: now - 2 * 900_000, p: 0.46 },
-      { t: now - 900_000, p: 0.49 },
-      { t: now, p: 0.51 },
+      ...Array.from({ length: 16 }, (_, i) => ({ t: now - (20 - i) * 900_000, p: 0.46 })),
+      { t: now - 3 * 900_000, p: 0.48 },
+      { t: now - 2 * 900_000, p: 0.49 },
+      { t: now - 900_000, p: 0.5 },
+      { t: now, p: 0.515 },
     ];
     const breakoutSignal = evaluatePolymarketOpportunity(
       makeRawMarket({
         marketId: 'pm-nvda-1',
         question: 'Will Nvidia (Jensen Huang) launch Rubin chip before Q3?',
         category: 'TECH',
-        yesPrice: 0.51,
-        noPrice: 0.49,
-        bestBid: 0.5,
-        bestAsk: 0.52,
+        yesPrice: 0.515,
+        noPrice: 0.485,
+        bestBid: 0.505,
+        bestAsk: 0.525,
         spread: 0.02,
       }),
       emptySpots,
       DEFAULT_POLYMARKET_CONFIG,
       now,
-      { history: breakoutHistory, bidDepthUsdt: 28_000, askDepthUsdt: 10_000, watched: true },
+      { history: breakoutHistory, bidDepthUsdt: 18_000, askDepthUsdt: 10_000, watched: true },
     );
     expect(breakoutSignal.strategyType).toBe('EVENT_VOLATILITY');
     expect(breakoutSignal.recommendedSide).toBe('YES');
     expect(breakoutSignal.watched).toBe(true);
-    expect(breakoutSignal.edgePct).toBeGreaterThanOrEqual(8);
+    expect(breakoutSignal.edgePct).toBeGreaterThanOrEqual(6);
 
     // 2. Overreaction spike fade NO (+15pp jump above 6h mean without bid support)
     const spikeHistory = [
