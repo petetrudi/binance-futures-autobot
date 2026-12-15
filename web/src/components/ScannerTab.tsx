@@ -15,7 +15,7 @@ export function ScannerTab({
   onScanNow,
   onInspectChart,
 }: ScannerTabProps) {
-  const { scanner, signals } = snapshot;
+  const { scanner, signals, pendingEntries = [] } = snapshot;
 
   return (
     <div className="space-y-4">
@@ -24,14 +24,14 @@ export function ScannerTab({
           <div className="flex items-center gap-2">
             <Radar className="h-4 w-4 text-cyan-400" />
             <h2 className="text-sm font-bold text-slate-100">
-              Auto-Scanner & Multi-Timeframe Decision Inspector
+              Auto-Scanner & Hybrid OctoBot Matrix Decision Inspector
             </h2>
             <span className="rounded-md border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 text-[10px] font-bold text-cyan-300">
               {scanner.length} Pairs
             </span>
           </div>
           <p className="mt-0.5 text-xs text-slate-400">
-            Automatically ranks USD-M Perpetual pairs by 24h liquidity, intraday volatility, funding skew, and live news catalysts, then evaluates 15m/1h/4h technicals + AI sentiment.
+            Ranks USD-M Perpetual pairs by liquidity, volatility & catalysts, then fuses 15m/1h/4h Sniper rules with OctoBot Evaluator Matrix (-1..+1), Klinger Volume, InstantFluctuations, and Pullback Limit Entry.
           </p>
         </div>
 
@@ -49,6 +49,53 @@ export function ScannerTab({
           Run Full Scan
         </button>
       </div>
+
+      {pendingEntries.length > 0 && (
+        <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3">
+          <div className="mb-2 flex items-center justify-between text-xs font-bold text-amber-300">
+            <span>
+              OctoBot Smart Pullback Limit Queue ({pendingEntries.length} Waiting)
+            </span>
+            <span className="text-[10px] font-normal text-amber-200/80">
+              Auto-fills on pullback touch · Auto-cancels on 4m TTL / runaway / spike
+            </span>
+          </div>
+          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {pendingEntries.map((pe) => {
+              const secsLeft = Math.max(0, Math.round((pe.expiresAt - Date.now()) / 1000));
+              return (
+                <div
+                  key={pe.id}
+                  className="rounded-lg border border-amber-500/25 bg-[#0E1420]/90 px-3 py-2 text-[11px]"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-slate-100">
+                      {pe.symbol}{' '}
+                      <span
+                        className={
+                          pe.side === 'LONG' ? 'text-emerald-400' : 'text-rose-400'
+                        }
+                      >
+                        {pe.side} {pe.leverage}x
+                      </span>
+                    </span>
+                    <span className="font-mono-num text-[10px] text-amber-300">
+                      {secsLeft}s left
+                    </span>
+                  </div>
+                  <div className="font-mono-num mt-1 text-slate-300">
+                    Limit: <span className="font-semibold text-cyan-300">${fmtPrice(pe.limitPrice)}</span> · Chase Cap: ${fmtPrice(pe.maxChasePrice)}
+                  </div>
+                  <div className="mt-0.5 text-[10px] text-slate-400">
+                    {pe.matrixState} ({pe.matrixNote >= 0 ? '+' : ''}
+                    {pe.matrixNote.toFixed(2)}) · {pe.convictionTier} · {pe.confidence}%
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       <div className="overflow-x-auto rounded-xl border border-slate-800/90 bg-[#0E1420] p-4">
         <table className="w-full text-left text-xs">
@@ -154,6 +201,27 @@ export function ScannerTab({
                                 ? 'TIER_A 7x'
                                 : 'TIER_B 3-5x'}
                           </span>
+                        )}
+                        {sig.matrixState && (
+                          <div className="mt-1 flex flex-wrap items-center gap-1">
+                            <span
+                              className={`rounded border px-1.5 py-0.5 font-mono-num text-[10px] font-semibold ${
+                                sig.matrixState === 'VERY_LONG' || sig.matrixState === 'LONG'
+                                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                                  : sig.matrixState === 'VERY_SHORT' || sig.matrixState === 'SHORT'
+                                    ? 'border-rose-500/30 bg-rose-500/10 text-rose-300'
+                                    : 'border-slate-700 bg-slate-800/70 text-slate-400'
+                              }`}
+                            >
+                              {sig.matrixState} ({(sig.matrixNote ?? 0) >= 0 ? '+' : ''}
+                              {(sig.matrixNote ?? 0).toFixed(2)})
+                            </span>
+                            {sig.action !== 'HOLD' && sig.limitEntryPrice !== undefined && (
+                              <span className="font-mono-num text-[10px] text-amber-300">
+                                Limit ${fmtPrice(sig.limitEntryPrice)}
+                              </span>
+                            )}
+                          </div>
                         )}
                         {sig.executed && (
                           <div className="mt-1 text-[10px] font-semibold text-emerald-400">

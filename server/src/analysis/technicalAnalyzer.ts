@@ -19,6 +19,7 @@ import {
   detectRsiDivergence,
   detectSupportResistance,
   ema,
+  klingerOscillator,
   macd,
   rsi,
   volumeRatio,
@@ -90,9 +91,9 @@ function buildTradePlan(
   nearestResistance: number | null,
   config: StrategyConfig,
 ): TradePlan {
-  const safeAtr = Math.max(atrVal, price * 0.007);
+  const safeAtr = Math.max(atrVal, price * 0.0085);
   const baseDistance = safeAtr * config.stopLossAtrMultiplier;
-  const minDistance = price * 0.013;
+  const minDistance = price * 0.018;
   const maxDistance = price * 0.042;
 
   let stopLoss: number;
@@ -100,7 +101,7 @@ function buildTradePlan(
     const atrStop = price - baseDistance;
     const structuralStop =
       nearestSupport !== null && nearestSupport < price
-        ? nearestSupport - safeAtr * 0.35
+        ? nearestSupport - safeAtr * 0.5
         : atrStop;
     const rawStop = Math.min(atrStop, structuralStop);
     const dist = clamp(price - rawStop, minDistance, maxDistance);
@@ -109,7 +110,7 @@ function buildTradePlan(
     const atrStop = price + baseDistance;
     const structuralStop =
       nearestResistance !== null && nearestResistance > price
-        ? nearestResistance + safeAtr * 0.35
+        ? nearestResistance + safeAtr * 0.5
         : atrStop;
     const rawStop = Math.max(atrStop, structuralStop);
     const dist = clamp(rawStop - price, minDistance, maxDistance);
@@ -163,8 +164,27 @@ export function analyzeMultiTimeframe(
   const sr = detectSupportResistance(candles15m, 90);
   const orderFlow = analyzeOrderFlowDelta(candles15m, 6);
   const chop14 = choppinessIndex(candles15m, 14);
+  const klinger = klingerOscillator(candles15m);
+  const prevCandle = candles15m.length >= 2 ? candles15m[candles15m.length - 2] : undefined;
+  const lastCandle = candles15m.at(-1);
   const safeAtrBase = Math.max(atr14, price * 0.004);
   const ema9DistanceAtr = safeAtrBase > 0 ? (price - ema9) / safeAtrBase : 0;
+  const lastCandleDirection: 'BULLISH' | 'BEARISH' | 'DOJI' | undefined = lastCandle
+    ? lastCandle.close > lastCandle.open
+      ? 'BULLISH'
+      : lastCandle.close < lastCandle.open
+        ? 'BEARISH'
+        : 'DOJI'
+    : undefined;
+  const touchedEma21 =
+    Boolean(lastCandle) &&
+    ((lastCandle!.low <= ema21 * 1.003 && lastCandle!.high >= ema21 * 0.997) ||
+      lastCandle!.low <= ema21 * 1.003 && lastCandle!.close >= ema21 * 0.996 ||
+      lastCandle!.high >= ema21 * 0.997 && lastCandle!.close <= ema21 * 1.004 ||
+      (prevCandle !== undefined &&
+        ((prevCandle.low <= ema21 * 1.003 && lastCandle!.close > ema9) ||
+          (prevCandle.high >= ema21 * 0.997 && lastCandle!.close < ema9))) ||
+      Math.abs(price - ema21) <= safeAtrBase * 0.6);
 
   const indicators15m: TechnicalIndicators = {
     price,
@@ -194,6 +214,9 @@ export function analyzeMultiTimeframe(
       : {}),
     choppiness14: Number(chop14.toFixed(1)),
     ema9DistanceAtr: Number(ema9DistanceAtr.toFixed(2)),
+    klingerHistogram: Number(klinger.histogram.toFixed(2)),
+    klingerReversal: klinger.reversal,
+    ...(lastCandleDirection ? { lastCandleDirection, touchedEma21 } : {}),
     nearestSupport: sr.nearestSupport,
     nearestResistance: sr.nearestResistance,
   };
@@ -247,8 +270,17 @@ export function analyzeMultiTimeframe(
   }
 
   // 2b. EMA 200 Macro Trend, EMA 21 Dynamic Pullback & S/R Confluence
-  const lastCandle = candles15m.at(-1);
   const safeAtr = Math.max(atr14, price * 0.004);
+  const dippedToEma21 =
+    Boolean(lastCandle) &&
+    (lastCandle!.low <= ema21 * 1.003 ||
+      (prevCandle !== undefined && prevCandle.low <= ema21 * 1.003) ||
+      Math.abs(price - ema21) <= safeAtr * 0.85);
+  const poppedToEma21 =
+    Boolean(lastCandle) &&
+    (lastCandle!.high >= ema21 * 0.997 ||
+      (prevCandle !== undefined && prevCandle.high >= ema21 * 0.997) ||
+      Math.abs(price - ema21) <= safeAtr * 0.85);
 
   if (price > ema200 && ema50 > ema200) {
     score += 8;
@@ -262,19 +294,21 @@ export function analyzeMultiTimeframe(
     lastCandle &&
     (trend1h === 'BULLISH' || trend4h === 'BULLISH') &&
     price >= ema50 &&
-    Math.abs(price - ema21) <= safeAtr * 0.85 &&
-    lastCandle.close >= lastCandle.open
+    dippedToEma21 &&
+    lastCandle.close > lastCandle.open &&
+    lastCandle.close >= ema9
   ) {
-    score += 6;
+    score += 14;
     reasons.push('Bullish pullback bounce off EMA 21 dynamic support');
   } else if (
     lastCandle &&
     (trend1h === 'BEARISH' || trend4h === 'BEARISH') &&
     price <= ema50 &&
-    Math.abs(price - ema21) <= safeAtr * 0.85 &&
-    lastCandle.close <= lastCandle.open
+    poppedToEma21 &&
+    lastCandle.close < lastCandle.open &&
+    lastCandle.close <= ema9
   ) {
-    score -= 6;
+    score -= 14;
     reasons.push('Bearish pullback rejection at EMA 21 dynamic resistance');
   }
 
@@ -314,11 +348,17 @@ export function analyzeMultiTimeframe(
   // Exempt fresh Bollinger Squeeze breakouts from late-trend EMA 9 overextension penalties
   if (bbBreakout === 'NONE') {
     if (ema9DistanceAtr > 1.85) {
-      score -= 14;
+      score -= 16;
       reasons.push(`Overextended above EMA 9 (${ema9DistanceAtr.toFixed(2)} ATR) — pullback risk`);
+    } else if (ema9DistanceAtr > 1.25) {
+      score -= 10;
+      reasons.push(`Stretched above EMA 9 (${ema9DistanceAtr.toFixed(2)} ATR) — chasing risk`);
     } else if (ema9DistanceAtr < -1.85) {
-      score += 14;
+      score += 16;
       reasons.push(`Overextended below EMA 9 (${Math.abs(ema9DistanceAtr).toFixed(2)} ATR) — snapback risk`);
+    } else if (ema9DistanceAtr < -1.25) {
+      score += 10;
+      reasons.push(`Stretched below EMA 9 (${Math.abs(ema9DistanceAtr).toFixed(2)} ATR) — chasing risk`);
     }
 
     if (lastCandle) {
@@ -351,7 +391,15 @@ export function analyzeMultiTimeframe(
     reasons.push(priceAction.label);
   }
 
-  // 2d. Aggressive Taker Order-Flow Delta & Absorption Guard
+  // 2d. Aggressive Taker Order-Flow Delta & Absorption Guard + OctoBot Klinger Volume Reversal
+  if (klinger.reversal === 'BULLISH' && trend4h !== 'BEARISH') {
+    score += 7;
+    reasons.push('OctoBot Klinger volume oscillator bullish crossover');
+  } else if (klinger.reversal === 'BEARISH' && trend4h !== 'BULLISH') {
+    score -= 7;
+    reasons.push('OctoBot Klinger volume oscillator bearish crossover');
+  }
+
   if (orderFlow.available) {
     if (orderFlow.bias === 'BULLISH' && orderFlow.label) {
       score += 8;

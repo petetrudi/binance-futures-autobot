@@ -98,12 +98,15 @@ export function runHistoricalBacktest({
 
   const refPrice = candles[0]?.close || 100;
   const stepSize = refPrice >= 1000 ? 0.001 : refPrice >= 10 ? 0.01 : 1;
-  const tickSize = refPrice >= 1000 ? 0.1 : refPrice >= 10 ? 0.001 : 0.0001;
+  const tickSize =
+    refPrice >= 1000 ? 0.1 : refPrice >= 10 ? 0.001 : refPrice >= 0.5 ? 0.0001 : 0.000001;
+  const pricePrecision =
+    tickSize >= 0.1 ? 1 : tickSize >= 0.001 ? 3 : tickSize >= 0.0001 ? 4 : 6;
   const filter: SymbolFilter = {
     symbol: request.symbol,
     baseAsset: request.symbol.replace(/USDT$/, ''),
     quoteAsset: 'USDT',
-    pricePrecision: refPrice >= 1000 ? 1 : refPrice >= 10 ? 3 : 4,
+    pricePrecision,
     quantityPrecision: refPrice >= 1000 ? 3 : refPrice >= 10 ? 2 : 0,
     tickSize,
     stepSize,
@@ -228,7 +231,8 @@ export function runHistoricalBacktest({
 
     // 2. If flat, run technical + decision + risk pipeline on closed bar
     if (!activePos && i < candles.length - 1) {
-      const c1h = resampleCandles(windowExec, h1Group);
+      const c1hWindow = candles.slice(Math.max(0, i - 880), i + 1);
+      const c1h = resampleCandles(c1hWindow, h1Group).slice(-220);
       const c4h = resampleCandles(candles.slice(0, i + 1), h4Group).slice(-220);
       const tech = analyzeMultiTimeframe(
         request.symbol,

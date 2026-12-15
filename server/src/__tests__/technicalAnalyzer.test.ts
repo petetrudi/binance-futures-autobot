@@ -16,16 +16,16 @@ describe('Multi-timeframe technical analyzer', () => {
     expect(analysis.regime).toBe('STRONG_TREND_UP');
     expect(analysis.technicalScore).toBeGreaterThan(40);
     expect(analysis.suggestedLongPlan.stopLoss).toBeLessThan(analysis.suggestedLongPlan.entryPrice);
-    expect(analysis.suggestedLongPlan.stopDistancePct).toBeGreaterThanOrEqual(0.013);
+    expect(analysis.suggestedLongPlan.stopDistancePct).toBeGreaterThanOrEqual(0.018);
     expect(analysis.suggestedLongPlan.takeProfit1).toBeGreaterThan(analysis.suggestedLongPlan.entryPrice);
     expect(analysis.suggestedLongPlan.takeProfit2).toBeGreaterThan(analysis.suggestedLongPlan.takeProfit1);
     expect(analysis.suggestedLongPlan.takeProfit3).toBeGreaterThan(analysis.suggestedLongPlan.takeProfit2);
     const longRisk = analysis.suggestedLongPlan.entryPrice - analysis.suggestedLongPlan.stopLoss;
     expect(analysis.suggestedLongPlan.stopDistancePct).toBeLessThanOrEqual(0.042);
-    expect(analysis.suggestedLongPlan.takeProfit1 - analysis.suggestedLongPlan.entryPrice).toBeCloseTo(longRisk * 1.0, 4);
-    expect(analysis.suggestedLongPlan.takeProfit2 - analysis.suggestedLongPlan.entryPrice).toBeCloseTo(longRisk * 1.7, 4);
-    expect(analysis.suggestedLongPlan.takeProfit3 - analysis.suggestedLongPlan.entryPrice).toBeCloseTo(longRisk * 2.6, 4);
-    expect(analysis.suggestedLongPlan.riskRewardRatio).toBeCloseTo(2.6, 2);
+    expect(analysis.suggestedLongPlan.takeProfit1 - analysis.suggestedLongPlan.entryPrice).toBeCloseTo(longRisk * 0.8, 4);
+    expect(analysis.suggestedLongPlan.takeProfit2 - analysis.suggestedLongPlan.entryPrice).toBeCloseTo(longRisk * 1.5, 4);
+    expect(analysis.suggestedLongPlan.takeProfit3 - analysis.suggestedLongPlan.entryPrice).toBeCloseTo(longRisk * 2.2, 4);
+    expect(analysis.suggestedLongPlan.riskRewardRatio).toBeCloseTo(2.2, 2);
     expect(analysis.reasons.length).toBeGreaterThan(0);
   });
 

@@ -1,13 +1,20 @@
 import { EventEmitter } from 'node:events';
 import WebSocket from 'ws';
 import type { MarketTicker, TradingMode } from '@bot/shared';
+import type { InstantFluctuationReading } from '../analysis/octobotMatrix.js';
 import type { BinanceFuturesClient } from './binanceClient.js';
 
 const TESTNET_FWS_URL = 'wss://stream.binancefuture.com';
 const LIVE_FWS_URL = 'wss://fstream.binance.com';
 
+interface PriceSample {
+  ts: number;
+  price: number;
+}
+
 export class MarketStream extends EventEmitter {
   private tickers = new Map<string, MarketTicker>();
+  private priceHistory = new Map<string, PriceSample[]>();
   private ws: WebSocket | null = null;
   private connected = false;
   private stopped = false;
@@ -38,6 +45,51 @@ export class MarketStream extends EventEmitter {
   getMarkPrice(symbol: string): number | undefined {
     const t = this.tickers.get(symbol);
     return t ? t.markPrice || t.lastPrice : undefined;
+  }
+
+  /**
+   * Records a rolling price sample (throttled to ~5s per symbol, retaining 3 minutes)
+   * to power the OctoBot-inspired InstantFluctuations real-time spike/dump detector.
+   */
+  recordPriceSample(symbol: string, price: number, now = Date.now()): void {
+    if (!Number.isFinite(price) || price <= 0) return;
+    let ring = this.priceHistory.get(symbol);
+    if (!ring) {
+      ring = [{ ts: now, price }];
+      this.priceHistory.set(symbol, ring);
+      return;
+    }
+    const last = ring[ring.length - 1];
+    if (last && now - last.ts < 5_000) return;
+    ring.push({ ts: now, price });
+    const cutoff = now - 180_000;
+    while (ring.length > 36 || (ring.length > 2 && ring[0]!.ts < cutoff)) {
+      ring.shift();
+    }
+  }
+
+  /**
+   * Computes real-time intra-candle price fluctuation over the last windowMs (default 2m).
+   */
+  getInstantFluctuation(symbol: string, windowMs = 120_000, now = Date.now()): InstantFluctuationReading {
+    const ring = this.priceHistory.get(symbol);
+    const current = this.getMarkPrice(symbol);
+    if (!ring || ring.length < 2 || !current || current <= 0) {
+      return { changePct: 0, spikeDirection: 'NONE', samples: ring?.length ?? 0 };
+    }
+    const cutoff = now - windowMs;
+    const baseline = ring.find((pt) => pt.ts >= cutoff) ?? ring[0]!;
+    if (baseline.price <= 0) {
+      return { changePct: 0, spikeDirection: 'NONE', samples: ring.length };
+    }
+    const changePct = Number((((current - baseline.price) / baseline.price) * 100).toFixed(2));
+    const spikeDirection =
+      changePct >= 1.25 ? 'PUMP' : changePct <= -1.25 ? 'DUMP' : 'NONE';
+    return {
+      changePct,
+      spikeDirection,
+      samples: ring.length,
+    };
   }
 
   updateEndpoint(mode: TradingMode, customFwsUrl: string): void {
@@ -141,6 +193,7 @@ export class MarketStream extends EventEmitter {
               nextFundingTime: prev?.nextFundingTime ?? 0,
               updatedAt: now,
             });
+            this.recordPriceSample(sym, prev?.markPrice || lastPrice, now);
           }
         } else if (msg.stream === '!markPrice@arr@1s') {
           for (const m of msg.data) {
@@ -170,6 +223,7 @@ export class MarketStream extends EventEmitter {
               prev.nextFundingTime = Number(m.T ?? prev.nextFundingTime);
               prev.updatedAt = now;
             }
+            this.recordPriceSample(sym, markPrice, now);
           }
         }
 

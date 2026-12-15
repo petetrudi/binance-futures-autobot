@@ -284,7 +284,7 @@ export function detectBollingerSqueezeBreakout(
   stdMult = 2,
 ): 'BULLISH' | 'BEARISH' | 'NONE' {
   if (candles.length < period + 12) return 'NONE';
-  if (volumeRatio(candles, 20) < 1.35) return 'NONE';
+  if (volumeRatio(candles, 20) < 1.6) return 'NONE';
 
   const closes = candles.map((c) => c.close);
   const priorEnd = closes.length - 1;
@@ -306,12 +306,13 @@ export function detectBollingerSqueezeBreakout(
   }
 
   const avgWidth = widthCount > 0 ? widthSum / widthCount : minPriorWidth;
-  const wasSqueezed = minPriorWidth < 0.045 || (avgWidth > 0 && minPriorWidth <= avgWidth * 0.72);
+  const wasSqueezed =
+    minPriorWidth < 0.022 || (avgWidth > 0 && minPriorWidth <= avgWidth * 0.65);
   if (!wasSqueezed) return 'NONE';
 
-  const latestClose = closes.at(-1)!;
-  if (latestClose > priorBand.upper) return 'BULLISH';
-  if (latestClose < priorBand.lower) return 'BEARISH';
+  const latest = candles.at(-1)!;
+  if (latest.close > priorBand.upper && latest.close > latest.open) return 'BULLISH';
+  if (latest.close < priorBand.lower && latest.close < latest.open) return 'BEARISH';
   return 'NONE';
 }
 
@@ -565,4 +566,84 @@ export function choppinessIndex(candles: Candle[], period = 14): number {
   if (range <= 0 || sumTr <= 0) return 50;
   const raw = (100 * Math.log10(sumTr / range)) / Math.log10(period);
   return Math.max(0, Math.min(100, raw));
+}
+
+export interface KlingerResult {
+  kvo: number;
+  signal: number;
+  histogram: number;
+  prevHistogram: number;
+  reversal: 'BULLISH' | 'BEARISH' | 'NONE';
+}
+
+/**
+ * Computes the Klinger Volume Oscillator (inspired by OctoBot's KlingerOscillatorReversalConfirmationMomentumEvaluator)
+ * to confirm trend continuation and volume-backed reversals.
+ */
+export function klingerOscillator(
+  candles: Candle[],
+  shortPeriod = 34,
+  longPeriod = 55,
+  signalPeriod = 13,
+): KlingerResult {
+  if (candles.length < 10) {
+    return { kvo: 0, signal: 0, histogram: 0, prevHistogram: 0, reversal: 'NONE' };
+  }
+
+  const effLong = Math.min(longPeriod, Math.max(12, Math.floor(candles.length * 0.6)));
+  const effShort = Math.min(shortPeriod, Math.max(6, Math.floor(effLong * 0.62)));
+  const effSignal = Math.min(signalPeriod, Math.max(4, Math.floor(effShort * 0.4)));
+
+  const vf: number[] = new Array(candles.length).fill(0);
+  let prevTrend = 1;
+  let cm = 0;
+
+  for (let i = 1; i < candles.length; i++) {
+    const cur = candles[i]!;
+    const prev = candles[i - 1]!;
+    const hlcCur = cur.high + cur.low + cur.close;
+    const hlcPrev = prev.high + prev.low + prev.close;
+    const trend = hlcCur >= hlcPrev ? 1 : -1;
+    const dm = Math.max(0, cur.high - cur.low);
+    const prevDm = Math.max(0, prev.high - prev.low);
+
+    if (trend === prevTrend) {
+      cm += dm;
+    } else {
+      cm = prevDm + dm;
+    }
+    prevTrend = trend;
+
+    if (cm > 0 && cur.volume > 0) {
+      const temp = Math.abs(2 * (dm / cm) - 1);
+      vf[i] = cur.volume * temp * trend * 100;
+    }
+  }
+
+  const shortEma = emaSeries(vf, effShort);
+  const longEma = emaSeries(vf, effLong);
+  const kvoSeries = vf.map((_, i) => shortEma[i]! - longEma[i]!);
+  const signalSeries = emaSeries(kvoSeries, effSignal);
+
+  const kvo = kvoSeries.at(-1) ?? 0;
+  const signal = signalSeries.at(-1) ?? 0;
+  const histogram = kvo - signal;
+  const prevKvo = kvoSeries.at(-2) ?? kvo;
+  const prevSignal = signalSeries.at(-2) ?? signal;
+  const prevHistogram = prevKvo - prevSignal;
+
+  let reversal: 'BULLISH' | 'BEARISH' | 'NONE' = 'NONE';
+  if (prevHistogram <= 0 && histogram > 0) {
+    reversal = 'BULLISH';
+  } else if (prevHistogram >= 0 && histogram < 0) {
+    reversal = 'BEARISH';
+  }
+
+  return {
+    kvo,
+    signal,
+    histogram,
+    prevHistogram,
+    reversal,
+  };
 }

@@ -10,6 +10,7 @@ import type {
   NewsItem,
   Position,
   RiskConfig,
+  RiskEvaluation,
   ScannerCandidate,
   SettingsUpdatePayload,
   SettingsView,
@@ -38,6 +39,7 @@ import {
   evaluatePositionTick,
   isAdverseBlackSwanExit,
 } from '../execution/positionLifecycle.js';
+import { PendingEntryManager } from '../execution/pendingEntryManager.js';
 import { scanMarketCandidates } from '../market/autoScanner.js';
 import type { BinanceFuturesClient } from '../market/binanceClient.js';
 import type { MarketStream } from '../market/marketStream.js';
@@ -90,6 +92,7 @@ export class BotOrchestrator extends EventEmitter {
   private lastGeminiBatchAt = 0;
   private geminiCallTimestamps: number[] = [];
   private closingPositionIds = new Set<string>();
+  private pendingEntries = new PendingEntryManager();
   private scannerSkipWarnAt = new Map<string, number>();
   private marginCooldownUntil = new Map<string, number>();
   private static readonly MARGIN_RETRY_COOLDOWN_MS = 60 * 60_000;
@@ -461,6 +464,7 @@ export class BotOrchestrator extends EventEmitter {
           this.latestTechnical.set(candidate.symbol, tech);
 
           const newsCtx = getCoinNewsContext(candidate.symbol, recentNews, 12);
+          const instantFluctuation = this.marketStream.getInstantFluctuation(candidate.symbol);
           let signal = evaluateSignal({
             technical: tech,
             newsContext: newsCtx,
@@ -469,6 +473,7 @@ export class BotOrchestrator extends EventEmitter {
             btcTrend1h,
             btcTrend15m,
             quoteVolume24h: candidate.quoteVolume24h,
+            instantFluctuation,
             strategyConfig: this.strategyConfig,
           });
 
@@ -488,6 +493,7 @@ export class BotOrchestrator extends EventEmitter {
                 btcTrend15m,
                 oiChangePct,
                 quoteVolume24h: candidate.quoteVolume24h,
+                instantFluctuation,
                 strategyConfig: this.strategyConfig,
               });
             }
@@ -578,69 +584,49 @@ export class BotOrchestrator extends EventEmitter {
               });
 
               if (riskEval.approved) {
-                try {
-                  const opened = await this.broker.openPosition(
-                    signal,
-                    riskEval,
-                    filter,
-                    this.riskConfig,
-                  );
-                  this.marginCooldownUntil.delete(candidate.symbol);
+                const livePx =
+                  this.marketStream.getMarkPrice(candidate.symbol) ?? signal.entryPrice;
+                const limitPx = signal.limitEntryPrice ?? signal.entryPrice;
+                const alreadyAtPullback =
+                  (signal.action === 'LONG' && livePx <= limitPx) ||
+                  (signal.action === 'SHORT' && livePx >= limitPx);
+
+                if (!alreadyAtPullback && openPositions.length + this.pendingEntries.size() < this.riskConfig.maxConcurrentPositions) {
+                  const queued = this.pendingEntries.enqueue(signal, riskEval, filter, nowExec);
                   openedThisCycleBySide[signal.action] += 1;
-                  signal = { ...signal, executed: true };
                   this.log(
-                    'SUCCESS',
+                    'INFO',
                     'Execution',
-                    `Opened ${opened.side} ${opened.symbol} @ ${opened.entryPrice} (${opened.quantity} qty, ${opened.leverage}x${signal.convictionTier ? ` ${signal.convictionTier}` : ''})`,
+                    `Queued OctoBot Pullback Limit ${queued.entry.side} ${queued.entry.symbol} @ ${queued.entry.limitPrice} (mark ${livePx}, ${queued.entry.matrixState} ${queued.entry.matrixNote >= 0 ? '+' : ''}${queued.entry.matrixNote.toFixed(2)}, 4m TTL)`,
                     {
-                      positionId: opened.id,
-                      stopLoss: opened.stopLoss,
-                      tp1: opened.takeProfit1,
-                      tp2: opened.takeProfit2,
-                      tp3: opened.takeProfit3,
+                      limitPrice: queued.entry.limitPrice,
+                      maxChasePrice: queued.entry.maxChasePrice,
+                      leverage: queued.entry.leverage,
                     },
                   );
-                  void this.telegram.sendAlert(`OPEN ${opened.side} ${opened.symbol}`, [
-                    `Mode: ${this.mode} (${opened.leverage}x Isolated)`,
-                    `Entry: ${opened.entryPrice}`,
-                    `Qty: ${opened.quantity}`,
-                    `SL: ${opened.stopLoss} | TP1: ${opened.takeProfit1} | TP2: ${opened.takeProfit2} | TP3: ${opened.takeProfit3}`,
-                    `Confidence: ${signal.confidence}%`,
-                  ]);
                   this.emitSnapshotUpdate();
-                } catch (execErr) {
-                  const msg = execErr instanceof Error ? execErr.message : String(execErr);
-                  const isMarginReject = msg.includes('-2019');
-                  const nowTs = Date.now();
-                  if (isMarginReject) {
-                    this.binanceClient.invalidateAccountCaches();
-                    this.marginCooldownUntil.set(
-                      candidate.symbol,
-                      nowTs + BotOrchestrator.MARGIN_RETRY_COOLDOWN_MS,
-                    );
+                } else if (alreadyAtPullback) {
+                  const executedNow = await this.executeApprovedEntry(
+                    {
+                      ...signal,
+                      entryPrice: limitPx,
+                      reasons: [...signal.reasons, 'OctoBot Pullback Limit fill'],
+                    },
+                    riskEval,
+                    filter,
+                  );
+                  if (executedNow) {
+                    openedThisCycleBySide[signal.action] += 1;
+                    signal = { ...signal, executed: true };
                   }
+                } else {
                   signal = {
                     ...signal,
-                    vetoReasons: [...signal.vetoReasons, `Execution: ${msg}`],
+                    vetoReasons: [
+                      ...signal.vetoReasons,
+                      'Risk: Max concurrent positions reached including pending pullback orders',
+                    ],
                   };
-                  const warnKey = `exec:${candidate.symbol}`;
-                  const lastExecWarn = this.scannerSkipWarnAt.get(warnKey) ?? 0;
-                  if (
-                    !isMarginReject ||
-                    nowTs - lastExecWarn >= BotOrchestrator.MARGIN_RETRY_COOLDOWN_MS
-                  ) {
-                    if (isMarginReject) {
-                      this.scannerSkipWarnAt.set(warnKey, nowTs);
-                    }
-                    this.log(
-                      isMarginReject ? 'WARN' : 'ERROR',
-                      'Execution',
-                      isMarginReject
-                        ? `Skipped ${signal.action} ${candidate.symbol} (-2019 margin reject after size retries; cooling down 60m)`
-                        : `Failed to open ${signal.action} ${candidate.symbol}: ${msg}`,
-                      { maxQty: filter.maxQty, quantity: riskEval.quantity },
-                    );
-                  }
                 }
               } else if (riskEval.rejectionReason) {
                 signal = {
@@ -697,6 +683,177 @@ export class BotOrchestrator extends EventEmitter {
     return Array.from(this.latestSignals.values()).sort(
       (a, b) => Math.abs(b.compositeScore) - Math.abs(a.compositeScore),
     );
+  }
+
+  private async executeApprovedEntry(
+    signal: TradeSignal,
+    riskEval: RiskEvaluation,
+    filter: SymbolFilter,
+  ): Promise<boolean> {
+    try {
+      const opened = await this.broker.openPosition(
+        signal,
+        riskEval,
+        filter,
+        this.riskConfig,
+      );
+      this.marginCooldownUntil.delete(signal.symbol);
+      const prevSig = this.latestSignals.get(signal.symbol);
+      if (prevSig) {
+        this.latestSignals.set(signal.symbol, { ...prevSig, executed: true });
+      }
+      this.log(
+        'SUCCESS',
+        'Execution',
+        `Opened ${opened.side} ${opened.symbol} @ ${opened.entryPrice} (${opened.quantity} qty, ${opened.leverage}x${signal.convictionTier ? ` ${signal.convictionTier}` : ''}${signal.matrixState ? ` · ${signal.matrixState}` : ''})`,
+        {
+          positionId: opened.id,
+          stopLoss: opened.stopLoss,
+          tp1: opened.takeProfit1,
+          tp2: opened.takeProfit2,
+          tp3: opened.takeProfit3,
+        },
+      );
+      void this.telegram.sendAlert(`OPEN ${opened.side} ${opened.symbol}`, [
+        `Mode: ${this.mode} (${opened.leverage}x Isolated)`,
+        `Entry: ${opened.entryPrice}`,
+        `Qty: ${opened.quantity}`,
+        `SL: ${opened.stopLoss} | TP1: ${opened.takeProfit1} | TP2: ${opened.takeProfit2} | TP3: ${opened.takeProfit3}`,
+        `Confidence: ${signal.confidence}% (${signal.matrixState ?? 'SNIPER'})`,
+      ]);
+      this.emitSnapshotUpdate();
+      return true;
+    } catch (execErr) {
+      const msg = execErr instanceof Error ? execErr.message : String(execErr);
+      const isMarginReject = msg.includes('-2019');
+      const nowTs = Date.now();
+      if (isMarginReject) {
+        this.binanceClient.invalidateAccountCaches();
+        this.marginCooldownUntil.set(
+          signal.symbol,
+          nowTs + BotOrchestrator.MARGIN_RETRY_COOLDOWN_MS,
+        );
+      }
+      const warnKey = `exec:${signal.symbol}`;
+      const lastExecWarn = this.scannerSkipWarnAt.get(warnKey) ?? 0;
+      if (
+        !isMarginReject ||
+        nowTs - lastExecWarn >= BotOrchestrator.MARGIN_RETRY_COOLDOWN_MS
+      ) {
+        if (isMarginReject) {
+          this.scannerSkipWarnAt.set(warnKey, nowTs);
+        }
+        this.log(
+          isMarginReject ? 'WARN' : 'ERROR',
+          'Execution',
+          isMarginReject
+            ? `Skipped ${signal.action} ${signal.symbol} (-2019 margin reject after size retries; cooling down 60m)`
+            : `Failed to open ${signal.action} ${signal.symbol}: ${msg}`,
+          { maxQty: filter.maxQty, quantity: riskEval.quantity },
+        );
+      }
+      return false;
+    }
+  }
+
+  private async processPendingEntries(now: number): Promise<void> {
+    if (this.pendingEntries.size() === 0) return;
+    if (!this.running || this.killSwitchActive || !this.strategyConfig.enableAutoTrading) {
+      this.pendingEntries.clear();
+      this.emitSnapshotUpdate();
+      return;
+    }
+
+    const queuedList = this.pendingEntries.listQueued();
+    for (const item of queuedList) {
+      const { entry, signal, filter } = item;
+      const openPositions = this.db.getOpenPositions(this.mode);
+      if (
+        openPositions.some((p) => p.symbol === entry.symbol) ||
+        openPositions.length >= this.riskConfig.maxConcurrentPositions
+      ) {
+        this.pendingEntries.remove(entry.symbol);
+        this.emitSnapshotUpdate();
+        continue;
+      }
+
+      const markPrice = this.marketStream.getMarkPrice(entry.symbol);
+      if (!markPrice || markPrice <= 0) continue;
+
+      const instantFluctuation = this.marketStream.getInstantFluctuation(entry.symbol, 120_000, now);
+      const outcome = this.pendingEntries.evaluateTick(
+        entry.symbol,
+        markPrice,
+        instantFluctuation,
+        now,
+      );
+
+      if (outcome.status === 'CANCELLED') {
+        this.log(
+          'INFO',
+          'Execution',
+          `Cancelled pending pullback ${entry.side} ${entry.symbol}: ${outcome.reason}`,
+        );
+        this.emitSnapshotUpdate();
+      } else if (outcome.status === 'TRIGGER_FILL') {
+        const pacingRejection = evaluateCorrelationPacing(
+          entry.side,
+          openPositions,
+          0,
+          now,
+          0,
+        );
+        if (pacingRejection) {
+          this.log(
+            'INFO',
+            'Execution',
+            `Skipped pullback fill ${entry.side} ${entry.symbol}: ${pacingRejection}`,
+          );
+          this.emitSnapshotUpdate();
+          continue;
+        }
+        const account = await this.broker.getAccountSummary(openPositions, this.riskConfig);
+        const recentClosed = this.db.getRecentClosedSymbolTimes(this.mode);
+        const recentLosses = this.db.getRecentLossSymbolTimes(this.mode);
+        const nowDate = new Date(now);
+        const dayStartMs = Date.UTC(
+          nowDate.getUTCFullYear(),
+          nowDate.getUTCMonth(),
+          nowDate.getUTCDate(),
+        );
+        const dailySlLossCount = this.db.getDailySlLossCount(this.mode, dayStartMs);
+        const fillSignal: TradeSignal = {
+          ...signal,
+          entryPrice: entry.limitPrice,
+          reasons: [...signal.reasons, 'OctoBot Pullback Limit fill'],
+        };
+        const freshRiskEval = evaluateRisk({
+          signal: fillSignal,
+          account,
+          openPositions,
+          symbolFilter: filter,
+          recentClosedSymbolTimes: recentClosed,
+          recentLossSymbolTimes: recentLosses,
+          dailySlLossCount,
+          riskConfig: this.riskConfig,
+          botState: {
+            killSwitchActive: this.killSwitchActive,
+            running: this.running,
+          },
+          nowMs: now,
+        });
+        if (!freshRiskEval.approved) {
+          this.log(
+            'INFO',
+            'Execution',
+            `Skipped pullback fill ${entry.side} ${entry.symbol}: ${freshRiskEval.rejectionReason}`,
+          );
+          this.emitSnapshotUpdate();
+          continue;
+        }
+        await this.executeApprovedEntry(fillSignal, freshRiskEval, filter);
+      }
+    }
   }
 
   private async closePositionInternal(
@@ -779,6 +936,7 @@ export class BotOrchestrator extends EventEmitter {
       }
 
       const openPositions = this.db.getOpenPositions(this.mode);
+      await this.processPendingEntries(now);
       const recentNews =
         openPositions.length > 0
           ? this.db.getRecentNews(40, Date.now() - 6 * 3_600_000)
@@ -992,6 +1150,7 @@ export class BotOrchestrator extends EventEmitter {
 
   pauseAutoTrading(): BotStatus {
     this.running = false;
+    this.pendingEntries.clear();
     this.log('WARN', 'Control', 'Autonomous trading PAUSED');
     return this.getBotStatus();
   }
@@ -999,6 +1158,7 @@ export class BotOrchestrator extends EventEmitter {
   async activateKillSwitch(): Promise<DashboardSnapshot> {
     this.killSwitchActive = true;
     this.running = false;
+    this.pendingEntries.clear();
     this.log('ERROR', 'KillSwitch', 'EMERGENCY KILL SWITCH ACTIVATED — closing all positions');
 
     const open = this.db.getOpenPositions(this.mode);
@@ -1385,6 +1545,7 @@ export class BotOrchestrator extends EventEmitter {
       },
       positions,
       closedPositions,
+      pendingEntries: this.pendingEntries.listPublic(),
       scanner: this.scannerCandidates,
       signals: this.getOrderedSignals(),
       news: this.db.getRecentNews(60),

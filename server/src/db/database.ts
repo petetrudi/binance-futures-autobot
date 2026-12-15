@@ -629,6 +629,23 @@ export class BotDatabase {
       this.setSetting('migrated_sniper_dynamic_v5', true);
     }
 
+    const migratedHighWinrateV9 = this.getSetting<boolean>('migrated_high_winrate_v9', false);
+    if (!migratedHighWinrateV9) {
+      const latestStrat = this.getSetting<Partial<StrategyConfig>>('strategy_config', {});
+      this.saveStrategyConfig({
+        ...DEFAULT_STRATEGY_CONFIG,
+        ...latestStrat,
+        stopLossAtrMultiplier: DEFAULT_STRATEGY_CONFIG.stopLossAtrMultiplier,
+        tp1RiskReward: DEFAULT_STRATEGY_CONFIG.tp1RiskReward,
+        tp2RiskReward: DEFAULT_STRATEGY_CONFIG.tp2RiskReward,
+        tp3RiskReward: DEFAULT_STRATEGY_CONFIG.tp3RiskReward,
+        tp1ClosePct: DEFAULT_STRATEGY_CONFIG.tp1ClosePct,
+        tp2ClosePct: DEFAULT_STRATEGY_CONFIG.tp2ClosePct,
+        trailingAtrMultiplier: DEFAULT_STRATEGY_CONFIG.trailingAtrMultiplier,
+      });
+      this.setSetting('migrated_high_winrate_v9', true);
+    }
+
     const existingPaper = this.db
       .prepare('SELECT id, balance FROM paper_account WHERE id = 1')
       .get() as { id: number; balance: number } | undefined;

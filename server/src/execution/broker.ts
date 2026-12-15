@@ -166,7 +166,10 @@ export class PaperBroker implements ExecutionBroker {
     riskConfig: RiskConfig,
   ): Promise<Position> {
     const now = Date.now();
-    const slip = riskConfig.slippagePct / 100;
+    const isPullbackMakerFill = signal.reasons.some((r) =>
+      r.includes('OctoBot Pullback Limit fill'),
+    );
+    const slip = isPullbackMakerFill ? 0 : riskConfig.slippagePct / 100;
     const fillPrice = formatPrice(
       signal.action === 'LONG'
         ? signal.entryPrice * (1 + slip)
@@ -175,7 +178,10 @@ export class PaperBroker implements ExecutionBroker {
     );
     const qty = riskEval.quantity;
     const notional = fillPrice * qty;
-    const fee = notional * (riskConfig.takerFeePct / 100);
+    const feeRatePct = isPullbackMakerFill
+      ? Math.min(riskConfig.takerFeePct * 0.4, 0.02)
+      : riskConfig.takerFeePct;
+    const fee = notional * (feeRatePct / 100);
     const isolatedMargin = notional / riskEval.leverage;
     const side = signal.action === 'SHORT' ? 'SHORT' : 'LONG';
 

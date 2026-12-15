@@ -270,12 +270,12 @@ describe('BotDatabase (node:sqlite)', () => {
     try {
       migrated = new BotDatabase(dbPath);
       const strat = migrated.getStrategyConfig();
-      expect(strat.tp1RiskReward).toBe(1.0);
-      expect(strat.tp2RiskReward).toBe(1.7);
-      expect(strat.tp3RiskReward).toBe(2.6);
-      expect(strat.tp1ClosePct).toBe(55);
-      expect(strat.tp2ClosePct).toBe(25);
-      expect(strat.stopLossAtrMultiplier).toBe(1.8);
+      expect(strat.tp1RiskReward).toBe(0.8);
+      expect(strat.tp2RiskReward).toBe(1.5);
+      expect(strat.tp3RiskReward).toBe(2.2);
+      expect(strat.tp1ClosePct).toBe(65);
+      expect(strat.tp2ClosePct).toBe(20);
+      expect(strat.stopLossAtrMultiplier).toBe(2.3);
       expect(strat.scannerTopN).toBe(15);
       expect(strat.minConfidence).toBe(75);
       expect(strat.minAdx).toBe(22);

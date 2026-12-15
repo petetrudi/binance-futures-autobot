@@ -157,13 +157,29 @@ describe('Decision fusion engine', () => {
   });
 
   it('does not dilute clean technical setups when background news is neutral', () => {
+    const base = makeTechnical();
     const signal = evaluateSignal({
       technical: makeTechnical({
         regime: 'STRONG_TREND_DOWN',
-        trend4h: 'NEUTRAL',
+        trend4h: 'BEARISH',
         trend1h: 'BEARISH',
         trend15m: 'BEARISH',
         technicalScore: -70,
+        indicators15m: {
+          ...base.indicators15m,
+          ema9: 150.5,
+          ema21: 152,
+          ema50: 154,
+          ema200: 162,
+          vwap: 151.8,
+          bbMiddle: 152,
+          rsi14: 44,
+          macdLine: -1.1,
+          macdSignal: -0.6,
+          macdHistogram: -0.5,
+          plusDi: 13,
+          minusDi: 28,
+        },
       }),
       newsContext: makeNews({
         newsScore: -5,
@@ -251,19 +267,31 @@ describe('Decision fusion engine', () => {
     expect(thinVolBlocked.action).toBe('HOLD');
     expect(thinVolBlocked.vetoReasons.some((r) => r.includes('Volume ratio'))).toBe(true);
 
-    // 5. 4H NEUTRAL requires volumeRatio >= 1.25x & aligned 1H
-    const thinNeutral4hBlocked = evaluateSignal({
+    // 5. High-winrate Sniper mode blocks 4H NEUTRAL and counter-EMA200 macro structure
+    const neutral4hBlocked = evaluateSignal({
       technical: makeTechnical({
         trend4h: 'NEUTRAL',
         technicalScore: 76,
-        indicators15m: { ...base.indicators15m, volumeRatio: 1.15 },
+        indicators15m: { ...base.indicators15m, volumeRatio: 1.4 },
       }),
       newsContext: makeNews({ newsScore: 0, dominantSentiment: 'NEUTRAL' }),
       btcChange1hPct: 0.2,
       strategyConfig: DEFAULT_STRATEGY_CONFIG,
     });
-    expect(thinNeutral4hBlocked.action).toBe('HOLD');
-    expect(thinNeutral4hBlocked.vetoReasons.some((r) => r.includes('4H trend NEUTRAL'))).toBe(true);
+    expect(neutral4hBlocked.action).toBe('HOLD');
+    expect(neutral4hBlocked.vetoReasons.some((r) => r.includes('4H macro trend NEUTRAL'))).toBe(true);
+
+    const counterEma200Blocked = evaluateSignal({
+      technical: makeTechnical({
+        technicalScore: 76,
+        indicators15m: { ...base.indicators15m, ema50: 138, ema200: 145 },
+      }),
+      newsContext: makeNews({ newsScore: 0, dominantSentiment: 'NEUTRAL' }),
+      btcChange1hPct: 0.2,
+      strategyConfig: DEFAULT_STRATEGY_CONFIG,
+    });
+    expect(counterEma200Blocked.action).toBe('HOLD');
+    expect(counterEma200Blocked.vetoReasons.some((r) => r.includes('EMA 200'))).toBe(true);
 
     // 6. Conviction tier classification (TIER_S vs TIER_A vs TIER_B)
     const tierS = evaluateSignal({
@@ -309,9 +337,8 @@ describe('Decision fusion engine', () => {
 
     const tierB = evaluateSignal({
       technical: makeTechnical({
-        trend4h: 'NEUTRAL',
         technicalScore: 74,
-        indicators15m: { ...base.indicators15m, adx14: 24, choppiness14: 52, volumeRatio: 1.3 },
+        indicators15m: { ...base.indicators15m, adx14: 22.5, choppiness14: 54, volumeRatio: 1.3 },
       }),
       newsContext: makeNews({ newsScore: 0, dominantSentiment: 'NEUTRAL' }),
       btcChange1hPct: 0.2,
@@ -348,6 +375,9 @@ describe('Decision fusion engine', () => {
         technicalScore: -76,
         indicators15m: {
           ...base.indicators15m,
+          ema50: 155,
+          ema200: 162,
+          rsi14: 44,
           nearestSupport: 149.6,
           volumeRatio: 1.15,
         },
@@ -399,6 +429,7 @@ describe('Decision fusion engine', () => {
         trend1h: 'BEARISH',
         trend15m: 'BEARISH',
         technicalScore: -68,
+        indicators15m: { ...base.indicators15m, ema50: 155, ema200: 162, rsi14: 44 },
       }),
       newsContext: makeNews({
         symbol: 'XRPUSDT',

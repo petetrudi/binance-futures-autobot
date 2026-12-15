@@ -5,30 +5,41 @@ import {
   type Candle,
 } from '@bot/shared';
 import { runHistoricalBacktest } from '../backtest/backtester.js';
-import { makeTrendCandles } from './fixtures.js';
 
 function makeMixedCycleCandles(): Candle[] {
   const interval = 15 * 60_000;
   const start = 1_760_000_000_000;
-  // Build 480 bars: base consolidation, strong bullish leg, pullback, second leg
-  const leg1 = makeTrendCandles(160, 100, 0.08, 0.002, interval, start);
-  const leg2 = makeTrendCandles(
-    160,
-    leg1.at(-1)!.close,
-    0.45,
-    0.002,
-    interval,
-    leg1.at(-1)!.openTime + interval,
-  );
-  const leg3 = makeTrendCandles(
-    160,
-    leg2.at(-1)!.close,
-    -0.42,
-    0.002,
-    interval,
-    leg2.at(-1)!.openTime + interval,
-  );
-  return [...leg1, ...leg2, ...leg3];
+  const candles: Candle[] = [];
+  let price = 100;
+
+  // Build 760 bars (~8 days): steady uptrend with periodic 7-bar pullbacks to EMA21 followed by high-volume bullish bounces
+  for (let i = 0; i < 760; i++) {
+    const cyclePos = i % 36;
+    const isPullback = i >= 500 && cyclePos >= 22 && cyclePos <= 28;
+    const isBounce = i >= 500 && cyclePos === 29;
+    const delta = isPullback ? -0.85 : isBounce ? 1.15 : 0.24;
+    const open = price;
+    const close = Math.max(10, open + delta + Math.sin(i * 0.35) * 0.08);
+    const wick = Math.abs(close - open) * 0.4 + close * 0.002;
+    const high = Math.max(open, close) + wick;
+    const low = Math.min(open, close) - wick;
+    const volume = isBounce ? 3_200 : isPullback ? 1_100 : 1_250 + (i % 5) * 120;
+    const openTime = start + i * interval;
+    candles.push({
+      openTime,
+      open,
+      high,
+      low,
+      close,
+      volume,
+      closeTime: openTime + interval - 1,
+      quoteVolume: volume * close,
+      takerBuyVolume: isBounce ? volume * 0.68 : isPullback ? volume * 0.38 : volume * 0.56,
+    });
+    price = close;
+  }
+
+  return candles;
 }
 
 describe('Historical intraday backtester', () => {

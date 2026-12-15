@@ -7,6 +7,11 @@ import {
   type TechnicalAnalysis,
   type TradeSignal,
 } from '@bot/shared';
+import {
+  evaluateOctoBotMatrix,
+  resolvePullbackLimitPrice,
+  type InstantFluctuationReading,
+} from '../analysis/octobotMatrix.js';
 
 export interface DecisionInput {
   technical: TechnicalAnalysis;
@@ -17,12 +22,13 @@ export interface DecisionInput {
   btcTrend15m?: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
   oiChangePct?: number | null;
   quoteVolume24h?: number;
+  instantFluctuation?: InstantFluctuationReading;
   strategyConfig?: StrategyConfig;
 }
 
 /**
- * Fuses multi-timeframe technical analysis, news sentiment intelligence, and macro filters
- * into an actionable TradeSignal (LONG, SHORT, or HOLD) with explicit veto reasoning.
+ * Fuses multi-timeframe technical analysis, OctoBot-style Evaluator Matrix (-1..+1),
+ * news sentiment intelligence, and macro filters into an actionable TradeSignal.
  */
 export function evaluateSignal({
   technical,
@@ -33,6 +39,7 @@ export function evaluateSignal({
   btcTrend15m = 'NEUTRAL',
   oiChangePct = null,
   quoteVolume24h,
+  instantFluctuation,
   strategyConfig = DEFAULT_STRATEGY_CONFIG,
 }: DecisionInput): TradeSignal {
   const reasons = [...technical.reasons, ...newsContext.headlineSummaries.slice(0, 2)];
@@ -79,10 +86,18 @@ export function evaluateSignal({
   }
 
   const isSqueezeBreakout = technical.reasons.some((r) => r.includes('Bollinger Squeeze'));
+  const isExhaustionFade = technical.reasons.some((r) => /exhaustion/i.test(r));
+  const isMeanReversion = technical.reasons.some((r) => /mean-reversion/i.test(r));
+  const isPullbackBounce = technical.reasons.some((r) =>
+    /pullback (?:bounce|rejection)/i.test(r),
+  );
   const chop14 = technical.indicators15m.choppiness14 ?? 50;
-  if (technical.indicators15m.adx14 < strategyConfig.minAdx && !isSqueezeBreakout) {
+  const minRequiredAdx = isSqueezeBreakout
+    ? Math.max(18, strategyConfig.minAdx - 4)
+    : strategyConfig.minAdx;
+  if (technical.indicators15m.adx14 < minRequiredAdx) {
     vetoReasons.push(
-      `ADX ${technical.indicators15m.adx14.toFixed(1)} below minimum ${strategyConfig.minAdx}`,
+      `ADX ${technical.indicators15m.adx14.toFixed(1)} below minimum ${minRequiredAdx}`,
     );
   }
 
@@ -200,21 +215,21 @@ export function evaluateSignal({
     }
   }
 
-  // Anti-chasing & anti-spike guard: reject vertical extensions from EMA 9 (hard ceiling at 2.5 ATR even on high volume)
+  // Anti-chasing & pullback-quality guard: prevent chasing extended candles far from EMA 9
   const ema9DistAtr = technical.indicators15m.ema9DistanceAtr;
-  if (typeof ema9DistAtr === 'number') {
-    const standardExtended = technical.indicators15m.volumeRatio < 2.0 && !isSqueezeBreakout;
+  if (typeof ema9DistAtr === 'number' && !isExhaustionFade && !isMeanReversion) {
+    const standardLimit = isSqueezeBreakout && volRatio >= 2.0 ? 1.8 : 1.25;
     if (
-      (rawSide === 'LONG' && ema9DistAtr > 2.5) ||
-      (standardExtended && rawSide === 'LONG' && ema9DistAtr > 1.75)
+      (rawSide === 'LONG' && ema9DistAtr > 2.0) ||
+      (rawSide === 'LONG' && ema9DistAtr > standardLimit)
     ) {
       vetoReasons.push(
         `Overextended above EMA 9 (${ema9DistAtr.toFixed(2)} ATR) — wait for pullback before entry`,
       );
     }
     if (
-      (rawSide === 'SHORT' && ema9DistAtr < -2.5) ||
-      (standardExtended && rawSide === 'SHORT' && ema9DistAtr < -1.75)
+      (rawSide === 'SHORT' && ema9DistAtr < -2.0) ||
+      (rawSide === 'SHORT' && ema9DistAtr < -standardLimit)
     ) {
       vetoReasons.push(
         `Overextended below EMA 9 (${Math.abs(ema9DistAtr).toFixed(2)} ATR) — wait for pullback before entry`,
@@ -223,7 +238,7 @@ export function evaluateSignal({
   }
 
   // High Win-Rate Sniper Gates: forbid 4H counter-trend trades, non-squeeze ranging noise,
-  // elevated choppiness (> 56), and thin volume (< 1.10x; 1.25x + aligned 1H when 4H is NEUTRAL).
+  // elevated choppiness (> 56), thin volume (< 1.10x), and off-pullback / counter-candle entries.
   if (rawSide === 'LONG' && technical.trend4h === 'BEARISH') {
     vetoReasons.push('4H macro trend BEARISH blocks counter-trend LONG');
   }
@@ -231,15 +246,15 @@ export function evaluateSignal({
     vetoReasons.push('4H macro trend BULLISH blocks counter-trend SHORT');
   }
   if (rawSide !== null && technical.regime === 'RANGING') {
-    if (!isSqueezeBreakout) {
+    if (!isSqueezeBreakout && !isMeanReversion) {
       vetoReasons.push('Sniper mode blocks non-squeeze RANGING entries to protect win rate');
-    } else if (volRatio < 1.5) {
+    } else if (isSqueezeBreakout && volRatio < 1.6) {
       vetoReasons.push(
-        `Squeeze breakout in RANGING requires volume >= 1.5x (currently ${volRatio.toFixed(2)}x)`,
+        `Squeeze breakout in RANGING requires volume >= 1.6x (currently ${volRatio.toFixed(2)}x)`,
       );
     }
   }
-  if (rawSide !== null && !isSqueezeBreakout && chop14 > 56) {
+  if (rawSide !== null && chop14 > 56) {
     vetoReasons.push(
       `Choppiness ${chop14.toFixed(1)} exceeds Sniper max 56 — market too choppy`,
     );
@@ -249,11 +264,53 @@ export function evaluateSignal({
       `Volume ratio ${volRatio.toFixed(2)}x below Sniper minimum 1.10x`,
     );
   }
-  if (rawSide !== null && technical.trend4h === 'NEUTRAL' && !isSqueezeBreakout) {
-    const required1h = rawSide === 'LONG' ? 'BULLISH' : 'BEARISH';
-    if (technical.trend1h !== required1h || volRatio < 1.25) {
+  if (rawSide !== null && technical.trend4h === 'NEUTRAL') {
+    vetoReasons.push('4H macro trend NEUTRAL blocked — Sniper mode requires aligned 4H trend');
+  }
+
+  // Macro EMA 50 / EMA 200 trend-structure alignment for trend-following entries
+  const { ema50, ema200, price } = technical.indicators15m;
+  if (rawSide !== null && !isExhaustionFade && !isMeanReversion && ema50 > 0 && ema200 > 0) {
+    if (rawSide === 'LONG' && !(ema50 > ema200 && price > ema50)) {
+      vetoReasons.push('Price & EMA 50 not aligned above EMA 200 for LONG trend entry');
+    }
+    if (rawSide === 'SHORT' && !(ema50 < ema200 && price < ema50)) {
+      vetoReasons.push('Price & EMA 50 not aligned below EMA 200 for SHORT trend entry');
+    }
+  }
+
+  // Pullback confirmation & RSI climax guard on real-candle trend setups
+  const candleDir = technical.indicators15m.lastCandleDirection;
+  const touchedEma21 = technical.indicators15m.touchedEma21;
+  const rsi14 = technical.indicators15m.rsi14;
+  if (rawSide !== null && !isExhaustionFade && !isMeanReversion) {
+    if (rawSide === 'LONG' && (rsi14 > 66 || rsi14 < 40)) {
       vetoReasons.push(
-        `4H trend NEUTRAL requires aligned 1H (${required1h}) and volume >= 1.25x (currently ${volRatio.toFixed(2)}x)`,
+        `RSI ${rsi14.toFixed(1)} outside high-winrate LONG pullback zone (40-66)`,
+      );
+    }
+    if (rawSide === 'SHORT' && (rsi14 < 34 || rsi14 > 60)) {
+      vetoReasons.push(
+        `RSI ${rsi14.toFixed(1)} outside high-winrate SHORT pullback zone (34-60)`,
+      );
+    }
+    if (candleDir !== undefined) {
+      if (rawSide === 'LONG' && candleDir !== 'BULLISH') {
+        vetoReasons.push('Wait for bullish 15m confirmation candle before LONG entry');
+      }
+      if (rawSide === 'SHORT' && candleDir !== 'BEARISH') {
+        vetoReasons.push('Wait for bearish 15m confirmation candle before SHORT entry');
+      }
+    }
+    if (
+      !isSqueezeBreakout &&
+      touchedEma21 === false &&
+      !isPullbackBounce &&
+      typeof ema9DistAtr === 'number' &&
+      Math.abs(ema9DistAtr) > 0.65
+    ) {
+      vetoReasons.push(
+        'Entry away from EMA 21 pullback zone — waiting for retest to protect win rate',
       );
     }
   }
@@ -264,6 +321,47 @@ export function evaluateSignal({
     vetoReasons.push(
       `Confidence ${confidence}% below threshold ${effectiveMinConfidence}%`,
     );
+  }
+
+  // OctoBot-inspired Evaluator Matrix (-1.0 to +1.0) & 5-state consensus gate
+  const matrix = evaluateOctoBotMatrix(technical, newsContext, instantFluctuation);
+  if (rawSide === 'LONG') {
+    if (matrix.finalNote < 0.22) {
+      vetoReasons.push(
+        `OctoBot Matrix (${matrix.state}, ${matrix.finalNote >= 0 ? '+' : ''}${matrix.finalNote.toFixed(2)}) does not confirm LONG`,
+      );
+    } else if (matrix.state === 'VERY_LONG') {
+      reasons.push(`OctoBot Matrix VERY_LONG (+${matrix.finalNote.toFixed(2)}) consensus`);
+    }
+  } else if (rawSide === 'SHORT') {
+    if (matrix.finalNote > -0.22) {
+      vetoReasons.push(
+        `OctoBot Matrix (${matrix.state}, ${matrix.finalNote >= 0 ? '+' : ''}${matrix.finalNote.toFixed(2)}) does not confirm SHORT`,
+      );
+    } else if (matrix.state === 'VERY_SHORT') {
+      reasons.push(`OctoBot Matrix VERY_SHORT (${matrix.finalNote.toFixed(2)}) consensus`);
+    }
+  }
+
+  // OctoBot-inspired InstantFluctuations real-time 2m spike/dump guard
+  if (instantFluctuation && instantFluctuation.samples >= 2 && rawSide !== null) {
+    if (rawSide === 'LONG' && instantFluctuation.changePct <= -1.25) {
+      vetoReasons.push(
+        `InstantFluctuations: sharp ${instantFluctuation.changePct.toFixed(2)}% 2m dump blocks knife-catch LONG`,
+      );
+    } else if (rawSide === 'LONG' && instantFluctuation.changePct >= 1.6) {
+      vetoReasons.push(
+        `InstantFluctuations: parabolic +${instantFluctuation.changePct.toFixed(2)}% 2m spike — wait for pullback`,
+      );
+    } else if (rawSide === 'SHORT' && instantFluctuation.changePct >= 1.25) {
+      vetoReasons.push(
+        `InstantFluctuations: sharp +${instantFluctuation.changePct.toFixed(2)}% 2m pump blocks counter-spike SHORT`,
+      );
+    } else if (rawSide === 'SHORT' && instantFluctuation.changePct <= -1.6) {
+      vetoReasons.push(
+        `InstantFluctuations: panic ${instantFluctuation.changePct.toFixed(2)}% 2m drop — wait for bounce`,
+      );
+    }
   }
 
   const btcAligned =
@@ -279,20 +377,29 @@ export function evaluateSignal({
       technical.trend4h === 'BEARISH' &&
       technical.trend1h === 'BEARISH' &&
       technical.trend15m === 'BEARISH');
+  const nonExtendedForConviction =
+    typeof ema9DistAtr !== 'number' || Math.abs(ema9DistAtr) <= 1.25;
+  const matrixStrong =
+    (rawSide === 'LONG' && matrix.state === 'VERY_LONG') ||
+    (rawSide === 'SHORT' && matrix.state === 'VERY_SHORT');
   const convictionTier: 'TIER_S' | 'TIER_A' | 'TIER_B' =
     fullMtfAligned &&
+    nonExtendedForConviction &&
     (technical.regime === 'STRONG_TREND_UP' || technical.regime === 'STRONG_TREND_DOWN') &&
     confidence >= 83 &&
     technical.indicators15m.adx14 >= 26 &&
     chop14 <= 48 &&
     volRatio >= 1.25 &&
-    btcAligned
+    btcAligned &&
+    (matrixStrong || Math.abs(matrix.finalNote) >= 0.58)
       ? 'TIER_S'
       : fullMtfAligned &&
+          nonExtendedForConviction &&
           confidence >= 78 &&
           technical.indicators15m.adx14 >= 24 &&
           chop14 <= 52 &&
-          volRatio >= 1.15
+          volRatio >= 1.15 &&
+          Math.abs(matrix.finalNote) >= 0.35
         ? 'TIER_A'
         : 'TIER_B';
 
@@ -300,6 +407,16 @@ export function evaluateSignal({
   if (rawSide !== null && vetoReasons.length === 0) {
     action = rawSide;
   }
+
+  const pullbackPlan =
+    rawSide !== null
+      ? resolvePullbackLimitPrice(
+          rawSide,
+          plan.entryPrice,
+          matrix.pullbackLimitOffsetPct,
+          plan.takeProfit1,
+        )
+      : null;
 
   return {
     id: randomUUID(),
@@ -311,6 +428,13 @@ export function evaluateSignal({
     compositeScore,
     confidence,
     convictionTier,
+    matrixState: matrix.state,
+    matrixNote: matrix.finalNote,
+    matrixBreakdown: matrix,
+    ...(pullbackPlan ? { limitEntryPrice: pullbackPlan.limitPrice } : {}),
+    ...(instantFluctuation && instantFluctuation.samples >= 2
+      ? { instantFluctuationPct: instantFluctuation.changePct }
+      : {}),
     trend4h: technical.trend4h,
     trend1h: technical.trend1h,
     adx14: technical.indicators15m.adx14,

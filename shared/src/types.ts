@@ -96,6 +96,10 @@ export interface TechnicalIndicators {
   choppiness14?: number;
   oiChange15mPct?: number;
   ema9DistanceAtr?: number;
+  klingerHistogram?: number;
+  klingerReversal?: 'BULLISH' | 'BEARISH' | 'NONE';
+  lastCandleDirection?: 'BULLISH' | 'BEARISH' | 'DOJI';
+  touchedEma21?: boolean;
   nearestSupport: number | null;
   nearestResistance: number | null;
 }
@@ -158,6 +162,44 @@ export interface CoinNewsContext {
   headlineSummaries: string[];
 }
 
+export type OctoBotMatrixState =
+  | 'VERY_LONG'
+  | 'LONG'
+  | 'NEUTRAL'
+  | 'SHORT'
+  | 'VERY_SHORT';
+
+export interface EvaluatorMatrixBreakdown {
+  emaTrend: number;
+  rsiMomentum: number;
+  bollinger: number;
+  macdMomentum: number;
+  adxStrength: number;
+  klingerVolume: number;
+  orderFlow: number;
+  sentiment: number;
+  instantFluctuation: number;
+  finalNote: number;
+  state: OctoBotMatrixState;
+  pullbackLimitOffsetPct: number;
+}
+
+export interface PendingLimitEntry {
+  id: string;
+  symbol: string;
+  side: Side;
+  signalPrice: number;
+  limitPrice: number;
+  maxChasePrice: number;
+  leverage: number;
+  confidence: number;
+  convictionTier: 'TIER_S' | 'TIER_A' | 'TIER_B';
+  matrixState: OctoBotMatrixState;
+  matrixNote: number;
+  createdAt: number;
+  expiresAt: number;
+}
+
 export interface TradeSignal {
   id: string;
   symbol: string;
@@ -168,6 +210,11 @@ export interface TradeSignal {
   compositeScore: number;
   confidence: number; // 0 to 100
   convictionTier?: 'TIER_S' | 'TIER_A' | 'TIER_B';
+  matrixState?: OctoBotMatrixState;
+  matrixNote?: number;
+  matrixBreakdown?: EvaluatorMatrixBreakdown;
+  limitEntryPrice?: number;
+  instantFluctuationPct?: number;
   trend4h?: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
   trend1h?: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
   adx14?: number;
@@ -460,6 +507,7 @@ export interface DashboardSnapshot {
   account: AccountSummary;
   positions: Position[];
   closedPositions: Position[];
+  pendingEntries?: PendingLimitEntry[];
   scanner: ScannerCandidate[];
   signals: TradeSignal[];
   news: NewsItem[];

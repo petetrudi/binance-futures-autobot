@@ -88,7 +88,7 @@ const SOL_FILTER: SymbolFilter = {
 };
 
 describe('Position lifecycle 3-TP state machine', () => {
-  it('triggers PARTIAL_TP1 (55% of initial qty) and moves stop-loss to break-even with fee buffer', () => {
+  it('triggers PARTIAL_TP1 (65% of initial qty) and moves stop-loss to break-even with fee buffer', () => {
     const pos = makePosition();
     const decision = evaluatePositionTick(
       pos,
@@ -101,7 +101,7 @@ describe('Position lifecycle 3-TP state machine', () => {
 
     expect(decision.type).toBe('PARTIAL_TP1');
     if (decision.type !== 'PARTIAL_TP1') throw new Error('Expected PARTIAL_TP1');
-    expect(decision.closeQuantityTarget).toBeCloseTo(0.55, 4);
+    expect(decision.closeQuantityTarget).toBeCloseTo(0.65, 4);
     expect(decision.newStopLoss).toBeGreaterThan(pos.entryPrice);
     expect(decision.activateTrailing).toBe(false);
   });
@@ -127,12 +127,12 @@ describe('Position lifecycle 3-TP state machine', () => {
     expect(decision.type).toBe('HOLD');
   });
 
-  it('triggers PARTIAL_TP2 (25% of initial qty), moves SL to TP1, and activates trailing', () => {
+  it('triggers PARTIAL_TP2 (20% of initial qty), moves SL to TP1, and activates trailing', () => {
     const pos = makePosition({
       tp1Hit: true,
       tp2Hit: false,
       trailingActive: false,
-      remainingQuantity: 0.45,
+      remainingQuantity: 0.35,
       stopLoss: 2003,
       peakPrice: 2065,
     });
@@ -147,7 +147,7 @@ describe('Position lifecycle 3-TP state machine', () => {
 
     expect(decision.type).toBe('PARTIAL_TP2');
     if (decision.type !== 'PARTIAL_TP2') throw new Error('Expected PARTIAL_TP2');
-    expect(decision.closeQuantityTarget).toBeCloseTo(0.25, 4);
+    expect(decision.closeQuantityTarget).toBeCloseTo(0.2, 4);
     expect(decision.newStopLoss).toBe(pos.takeProfit1);
     expect(decision.activateTrailing).toBe(true);
   });
@@ -157,7 +157,7 @@ describe('Position lifecycle 3-TP state machine', () => {
       tp1Hit: true,
       tp2Hit: true,
       trailingActive: true,
-      remainingQuantity: 0.25,
+      remainingQuantity: 0.15,
       stopLoss: 2040,
       peakPrice: 2090,
     });
@@ -172,16 +172,16 @@ describe('Position lifecycle 3-TP state machine', () => {
 
     expect(decision.type).toBe('UPDATE_TRAILING_SL');
     if (decision.type !== 'UPDATE_TRAILING_SL') throw new Error('Expected UPDATE_TRAILING_SL');
-    // peak = 2105, trail = 1.2 * 20 = 24 => new SL = 2081 (> TP1 2040)
-    expect(decision.newStopLoss).toBeCloseTo(2081, 2);
+    // peak = 2105, trail = 1.5 * 20 = 30 => new SL = 2075 (> TP1 2040)
+    expect(decision.newStopLoss).toBeCloseTo(2075, 2);
     expect(decision.activateTrailing).toBe(true);
   });
 
   it('tightens stop-loss to -0.45R (+0.75R trigger) before TP1 instead of choking winners at entry BE', () => {
     const pos = makePosition({
-      takeProfit1: 2040, // 1.0R * 40
-      takeProfit2: 2068,
-      takeProfit3: 2104,
+      takeProfit1: 2032, // 0.8R * 40
+      takeProfit2: 2060,
+      takeProfit3: 2088,
     });
     // +0.525R should HOLD so normal noise does not choke the trade early
     expect(
